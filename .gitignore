@@ -8,3 +8,6 @@
 !/skills/
 /skills/*
 !/skills/adversarial-review/
+!/bin/
+/bin/*
+!/bin/peer

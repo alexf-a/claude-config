@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# peer: start a Claude Code peer session on its own git worktree.
+# Usage: peer <branch> "<briefing>" [claude flags...]   (run inside the target repo)
+#   e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus
+# Workflow: "Multi-peer workflow" in ~/.claude/CLAUDE.md. Installed as a symlink: ~/.local/bin/peer -> ~/.claude/bin/peer.
+set -euo pipefail
+
+if [ $# -lt 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
+  echo 'usage: peer <branch> "<briefing>" [claude flags, e.g. --model opus --effort high; plus --advisor <model>]   (run inside the target git repo)' >&2
+  exit 2
+fi
+branch=$1
+briefing=$2
+shift 2 # the rest go to claude as-is, except --advisor
+
+# --advisor <model> has no claude flag: it is the advisorModel setting.
+# shortcut: don't combine with your own --settings; merge into one JSON if both are needed.
+args=()
+while [ $# -gt 0 ]; do
+  if [ "$1" = --advisor ]; then
+    [ $# -ge 2 ] || { echo "peer: --advisor needs a model" >&2; exit 2; }
+    args+=(--settings "$(jq -cn --arg m "$2" '{advisorModel: $m}')")
+    shift 2
+  else
+    args+=("$1")
+    shift
+  fi
+done
+set -- ${args[@]+"${args[@]}"}
+
+# Main checkout, even when run from inside another worktree.
+common=$(git rev-parse --path-format=absolute --git-common-dir) # separate so set -e catches "not a repo"
+main=$(dirname "$common")
+repo=$(basename "$main")
+slug=${branch//\//-}
+wt="$(dirname "$main")/$repo.worktrees/$slug"
+name="$repo-$slug"
+
+if [ -e "$wt" ]; then
+  echo "peer: $wt already exists" >&2
+  exit 1
+fi
+
+if git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
+  git -C "$main" worktree add "$wt" "$branch"
+else
+  git -C "$main" worktree add -b "$branch" "$wt"
+fi
+
+# Share gitignored spec/plans. Link the entries, not the dir: the ignore rule `.claude/local/` matches dirs only.
+# shortcut: entries added to main's .claude/local later won't appear here; re-link by hand if needed.
+if [ -d "$main/.claude/local" ]; then
+  mkdir -p "$wt/.claude/local"
+  find "$main/.claude/local" -mindepth 1 -maxdepth 1 -exec ln -s {} "$wt/.claude/local/" \;
+fi
+
+# Background sessions require exact-path trust; extend it only from an already-trusted main checkout.
+# shortcut: running sessions also rewrite ~/.claude.json, so a simultaneous write can drop this flag; peer then fails loudly.
+cfg=~/.claude.json
+if jq -e --arg m "$main" '.projects[$m].hasTrustDialogAccepted == true' "$cfg" >/dev/null 2>&1; then
+  tmp=$(mktemp "$cfg.XXXXXX")
+  jq --arg w "$wt" '.projects[$w] = ((.projects[$w] // {}) + {hasTrustDialogAccepted: true})' "$cfg" >"$tmp" && mv "$tmp" "$cfg"
+else
+  echo "peer: $main is not trusted in Claude Code; run claude there once, or the session will be refused" >&2
+fi
+
+cd "$wt"
+# Drop the caller's Claude session vars so an orchestrator-launched peer starts as its own session.
+for v in $(compgen -e); do
+  if [[ $v == CLAUDE* ]]; then unset "$v"; fi
+done
+
+claude --bg -n "$name" \
+  --append-system-prompt "You are peer session \"$name\" in Alex's multi-peer workflow (see \"Multi-peer workflow\" in ~/.claude/CLAUDE.md). Branch: $branch. Worktree: $wt." \
+  "$@" -- "$briefing" ||
+  {
+    echo "peer: session failed to start; worktree left at $wt (clean up: git worktree remove \"$wt\")" >&2
+    exit 1
+  }
+
+# Add the worktree to the most recently used VS Code window so all of a repo's peers share one window.
+# shortcut: on a single-folder window this restarts extensions; save the window as a workspace first.
+if ! { command -v code >/dev/null && code --add "$wt"; }; then
+  echo "peer: could not add to VS Code; run: code --add \"$wt\"" >&2
+fi
+
+echo "peer $name  branch $branch  worktree $wt"
+echo "attach: claude attach $name"
