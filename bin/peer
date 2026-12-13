@@ -1,12 +1,64 @@
 #!/usr/bin/env bash
-# peer: start a Claude Code peer session on its own git worktree.
-# Usage: peer <branch> "<briefing>" [claude flags...]   (run inside the target repo)
-#   e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus
-# Workflow: "Multi-peer workflow" in ~/.claude/CLAUDE.md. Installed as a symlink: ~/.local/bin/peer -> ~/.claude/bin/peer.
+# peer: start a Claude Code peer session on its own git worktree. Usage: peer --help.
+# Workflow rules: "Multi-peer workflow" in ~/.claude/CLAUDE.md.
 set -euo pipefail
 
+usage() {
+  cat <<'EOF'
+usage: peer <branch> "<briefing>" [flags...]
+       peer --help
+
+Start a Claude Code peer session on its own git worktree. Run it inside the
+target repo (its main checkout or any of its worktrees). For another repo:
+  (cd ~/Codes/<repo> && peer <branch> "<briefing>")
+For a long briefing:
+  peer <branch> "$(cat <<'BRIEF'
+  ...
+  BRIEF
+  )"
+
+Flags after the briefing go to `claude` as-is (e.g. --model opus --effort high),
+except:
+  --advisor <model>   advisor model for the session (the advisorModel setting).
+                      Don't combine with your own --settings.
+e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus
+
+What it does:
+- Creates ../<repo>.worktrees/<branch> (slashes in the branch become -) on a new
+  branch from the COMMITTED HEAD, so uncommitted changes in the main checkout are
+  not visible to the peer; reuses the branch if it exists.
+- Symlinks the entries of the main checkout's gitignored .claude/local/ into the
+  worktree, so the spec and plans are shared and a peer's plan files land in the
+  main checkout. Other gitignored files (.env*, sessions/, data/, .venv) are not
+  copied; ask Alex if a task needs them.
+- Marks the worktree trusted in ~/.claude.json, but only if the main repo is
+  already trusted: run `claude` once in a new repo first.
+- Starts a background session named <repo>-<branch> (slashes become -).
+- Adds the worktree to the most recently used VS Code window (code --add), so a
+  repo's peers share one window and their diffs show in Source Control. Focus the
+  repo's window first. Save that window once as a workspace (File > Save Workspace
+  As..., e.g. ~/Codes/<repo>.code-workspace) before the first peer: that save
+  restarts extensions once, and later adds don't. Without it, the first add does
+  the same restart mid-session.
+
+Teardown, after merge or abandon:
+- claude stop <id>   (the id, not the name: from the "backgrounded · <id>" line,
+  or claude agents --json)
+- Remove the folder from the VS Code workspace (right-click > Remove Folder from
+  Workspace).
+- git worktree remove <path>; git branch -d <branch>
+- Delete the worktree's key from ~/.claude.json if it should stop being trusted.
+
+Install on a new machine: ln -s ~/.claude/bin/peer ~/.local/bin/peer
+EOF
+}
+
+if [ "${1-}" = --help ] || [ "${1-}" = -h ]; then
+  usage
+  exit 0
+fi
 if [ $# -lt 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
-  echo 'usage: peer <branch> "<briefing>" [claude flags, e.g. --model opus --effort high; plus --advisor <model>]   (run inside the target git repo)' >&2
+  usage >&2
   exit 2
 fi
 branch=$1
