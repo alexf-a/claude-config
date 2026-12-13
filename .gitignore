@@ -1,0 +1,10 @@
+# Allowlist: ignore everything, then re-include the hand-written config.
+# ~/.claude also holds credentials, history, sessions and caches that must never be committed.
+/*
+!/.gitignore
+!/CLAUDE.md
+!/settings.json
+!/rules/
+!/skills/
+/skills/*
+!/skills/adversarial-review/
