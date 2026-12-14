@@ -29,7 +29,9 @@ What it does:
   not visible to the peer; reuses the branch if it exists.
 - Symlinks the entries of the main checkout's gitignored .claude/local/ into the
   worktree, so the spec and plans are shared and a peer's plan files land in the
-  main checkout. Other gitignored files (.env*, sessions/, data/, .venv) are not
+  main checkout. The main checkout's plans directory (plansDirectory in its
+  .claude/settings.json) is added as a working directory (--add-dir), so the
+  peer reads and writes plans there without a prompt. Other gitignored files (.env*, sessions/, data/, .venv) are not
   copied; ask Alex if a task needs them.
 - Marks the worktree trusted in ~/.claude.json, but only if the main repo is
   already trusted: run `claude` once in a new repo first.
@@ -106,6 +108,13 @@ if [ -d "$main/.claude/local" ]; then
   find "$main/.claude/local" -mindepth 1 -maxdepth 1 -exec ln -s {} "$wt/.claude/local/" \;
 fi
 
+# The symlinked plans resolve outside the worktree, so grant the real directory or every plan edit prompts.
+plans=$(jq -r '.plansDirectory // empty' "$main/.claude/settings.json" 2>/dev/null || true)
+dirs=()
+if [ -n "$plans" ] && [ -d "$main/$plans" ]; then
+  dirs=(--add-dir "$main/$plans")
+fi
+
 # Background sessions require exact-path trust; extend it only from an already-trusted main checkout.
 # shortcut: running sessions also rewrite ~/.claude.json, so a simultaneous write can drop this flag; peer then fails loudly.
 cfg=~/.claude.json
@@ -124,7 +133,7 @@ done
 
 claude --bg -n "$name" \
   --append-system-prompt "You are peer session \"$name\" in Alex's multi-peer workflow (see \"Multi-peer workflow\" in ~/.claude/CLAUDE.md). Branch: $branch. Worktree: $wt." \
-  "$@" -- "$briefing" ||
+  ${dirs[@]+"${dirs[@]}"} "$@" -- "$briefing" ||
   {
     echo "peer: session failed to start; worktree left at $wt (clean up: git worktree remove \"$wt\")" >&2
     exit 1
