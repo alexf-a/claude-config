@@ -36,5 +36,8 @@
   "advisorModel": "opus",
   "plansDirectory": ".claude/local/plans",
   "autoMemoryEnabled": false,
-  "theme": "dark"
+  "theme": "dark",
+  "enabledMcpjsonServers": [
+    "icloud-real"
+  ]
 }
