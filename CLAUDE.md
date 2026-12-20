@@ -89,6 +89,28 @@ I enjoy and naturally incline towards abstract thinking/reasoning, system design
 - When Alex must run a command and paste its output to you, end the command with `| pbcopy` so the output lands on his clipboard.
 - Keep status reports short. Say what you did not verify.
 - Write every file path in the chat as a clickable hyperlink, as a markdown link with a path relative to the workspace root, for example `[file.py:42](src/file.py#L42)`. Never leave a bare path or put one in backticks.
+- Answer the question asked, without unnecessary extrapolation. If the answer is yes, say "Yes." and stop.
+  - Bad:
+
+    > **Alex:** Just to make sure I understand. When a physical item gets sold.We assume that it sells from the floor.  We then take the message from Shopify, which has the product variant and decrement the floor quantity for that product variant. Is this accurate?
+    >
+    > **Claude:** Yes, the result is what you describe: a sale lowers the Floor count for that product variant, and staff don't have to scan anything. The way we get there is slightly different, though.
+    >
+    > - **We never subtract from the Floor ourselves.** We don't store a Floor number at all. We work it out each time as: Shopify's in-store count, minus everything placed in units.
+    > - **The message just tells us to check.** When Shopify says "stock changed for this variant at this location", we ask Shopify for the new in-store count and save it. Since nothing in the units changed, the Floor comes out one lower automatically.
+    > - **Why we do it this way:** Shopify's count is the single source of truth. If we kept our own running total, it would drift whenever stock changes some other way, such as a delivery, a return or a manual correction. Asking Shopify every time keeps us in step.
+    >
+    > **Which sales send which message:**
+    > - **In-store sale at the till:** the item leaves immediately, so the normal stock message fires right away.
+    > - **Online order:** the count drops when the order ships. That's the case the fulfillment webhook was for. Under R4, the hourly refresh picks it up instead.
+    >
+    > **One thing to know:** "sold from the Floor" really is an assumption. If the item actually came out of a bin and nobody scanned it out, that bin still shows it. The Floor ends up one lower than reality, and can even go below zero. We treat a negative Floor as the sign that counts are out of sync, and staff fix it with a recount.
+
+  - Good:
+
+    > **Alex:** Just to make sure I understand. When a physical item gets sold.We assume that it sells from the floor.  We then take the message from Shopify, which has the product variant and decrement the floor quantity for that product variant. Is this accurate?
+    >
+    > **Claude:** Yes.
 
 ## Verify it yourself
 
