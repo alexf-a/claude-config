@@ -164,7 +164,9 @@ def test_redeclare_rule(store, peer):
         f'<cross-session-message from="uds:/tmp/cc-socks/{ORCH_PID}.sock" from-name="{ORCH_NAME}">go</cross-session-message>',
     )
     assert "Re-declare" in stop(store)
-    declare(store, "blocked", "needs review")  # same block: no second message owed
+    declare(store, "blocked", "needs review")  # same block: no second escalation owed...
+    assert "Answer it once" in stop(store)  # ...but the orchestrator's message still needs an answer
+    send(store, event="PostToolUse")
     assert stop(store) is None
 
 
@@ -266,6 +268,12 @@ def test_orchestrator_digest(store, peer):
     assert line.splitlines()[1].startswith(f"repo-peer {PEER[:8]}: blocked: needs review [chunk 3] · 0m")
     assert "has not messaged you" in line
     assert "gone" in digest(peer_alive=False)
+    declare(store, "waiting", "CI running")
+    assert digest() is None
+    state = peer.read()
+    state.updated_at = "2000-01-01T00:00:00+00:00"
+    peer.write(state)
+    assert "stale" in digest()
 
 
 def test_output_contract():

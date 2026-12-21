@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook SessionStart",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook SessionStart || true",
             "timeout": 15
           }
         ]
@@ -57,7 +57,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook UserPromptSubmit",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook UserPromptSubmit || true",
             "timeout": 15
           }
         ]
@@ -68,7 +68,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook Stop",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook Stop || true",
             "timeout": 15
           }
         ]
@@ -80,7 +80,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook PreToolUse",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook PreToolUse || true",
             "timeout": 15
           }
         ]
@@ -92,7 +92,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook PostToolUse",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook PostToolUse || true",
             "timeout": 15
           }
         ]

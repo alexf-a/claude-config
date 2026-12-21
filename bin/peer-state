@@ -32,6 +32,7 @@ from typing import Any, ClassVar
 
 ROOT = Path.home() / ".claude" / "peer-state"
 OWN_ID_VAR = "CLAUDE_PEER_SESSION_ID"
+STALE_MINUTES = 120  # a working or waiting peer with no state update for this long is shown as stale
 SESSION_ID = re.compile(r"[\w-]+")  # no path separators or dots: IDs become glob patterns and file names
 
 
@@ -352,6 +353,8 @@ class OrchestratorDigest(Hook):
             reasons.append("idle while declared working")
         if idle and state.redeclare_owed:
             reasons.append("stopped without re-declaring")
+        if type_ in (StatusType.WORKING, StatusType.WAITING) and minutes_since(state.updated_at) >= STALE_MINUTES:
+            reasons.append("stale")
         if row is not None and row.get("state") == "blocked" and type_ is not StatusType.BLOCKED:
             reasons.append("Claude Code shows it blocked (a permission prompt?)")
         if not reasons and not type_.needs_escalation:
@@ -413,6 +416,8 @@ class StopGuard(Hook):
                 f"You are {state.status.type}. Message your orchestrator {self.orchestrator_label(file)} once "
                 "with SendMessage: what you need, or what is done."
             )
+        if state.reply_owed:
+            return f"Your orchestrator {self.orchestrator_label(file)} messaged you. Answer it once with SendMessage."
         return None
 
 
@@ -501,9 +506,14 @@ ALL_HOOKS: tuple[type[Hook], ...] = (
 )
 
 
+def minutes_since(stamp: str) -> int:
+    """Whole minutes since a timestamp."""
+    return int((datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds() // 60)
+
+
 def age(stamp: str) -> str:
     """How long ago a timestamp was, e.g. `5m`, `3h`, `2d`."""
-    minutes = int((datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds() // 60)
+    minutes = minutes_since(stamp)
     if minutes < 60:
         return f"{minutes}m"
     return f"{minutes // 60}h" if minutes < 1440 else f"{minutes // 1440}d"

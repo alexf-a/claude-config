@@ -26,9 +26,10 @@ except:
 e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus
 
 What it does:
-- Creates ../<repo>.worktrees/<branch> (slashes in the branch become -) on a new
-  branch from the COMMITTED HEAD, so uncommitted changes in the main checkout are
-  not visible to the peer; reuses the branch if it exists locally, or tracks
+- Fetches origin, then creates ../<repo>.worktrees/<branch> (slashes in the branch
+  become -) on a new branch from origin's default branch (local HEAD when the repo
+  has no origin), so uncommitted or unpushed work in the main checkout is not
+  visible to the peer; reuses the branch if it exists locally, or tracks
   origin/<branch> if it exists only there.
 - Symlinks the entries of the main checkout's gitignored .claude/local/ into the
   worktree, so the spec and plans are shared and a peer's plan files land in the
@@ -111,12 +112,19 @@ if [ -e "$wt" ]; then
   exit 1
 fi
 
+# Fetch first so a PR merged on GitHub is in the base, and a remote-only branch is found.
+base=HEAD
+if git -C "$main" remote get-url origin >/dev/null 2>&1; then
+  git -C "$main" fetch -q origin || echo "peer: git fetch failed; using the last fetched refs" >&2
+  base=$(git -C "$main" symbolic-ref -q --short refs/remotes/origin/HEAD || echo HEAD)
+fi
+
 if git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
   git -C "$main" worktree add "$wt" "$branch"
 elif git -C "$main" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
   git -C "$main" worktree add --track -b "$branch" "$wt" "origin/$branch"
 else
-  git -C "$main" worktree add -b "$branch" "$wt"
+  git -C "$main" worktree add --no-track -b "$branch" "$wt" "$base"
 fi
 
 # Share gitignored spec/plans. Link the entries, not the dir: the ignore rule `.claude/local/` matches dirs only.
