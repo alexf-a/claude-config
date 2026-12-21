@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -76,3 +77,200 @@ def test_clear_by_prefix_removes_empty_folder(store, peer):
     assert ps.Cli(store).run(["clear", PEER[:8]]) == 0
     assert not peer.path.parent.exists()
     assert ps.Cli(store).run(["clear", PEER[:8]]) == 1
+
+
+# --- hooks -------------------------------------------------------------------
+
+ORCH_NAME = "orchestrator"
+ORCH_PID = 4242
+
+
+def sessions(peer_status="busy", peer_state="working", peer_alive=True):
+    rows = [{"sessionId": ORCH, "name": ORCH_NAME, "pid": ORCH_PID, "status": "busy", "state": None}]
+    if peer_alive:
+        rows.append({"sessionId": PEER, "name": "repo-peer", "pid": 7, "status": peer_status, "state": peer_state})
+    return ps.Sessions(rows)
+
+
+def hook(store, event, payload, live=None):
+    payload = {"session_id": PEER, **payload}
+    return ps.run_hook(ps.HookEvent(event), payload, store, live or sessions())
+
+
+def declare(store, *args):
+    ps.Cli(store).run(["set", *args])
+
+
+def stop(store, **kw):
+    return hook(store, "Stop", {"stop_hook_active": False, **kw}).refusal
+
+
+def send(store, to=ORCH_NAME, event="PreToolUse", success=True):
+    payload = {
+        "tool_name": "SendMessage",
+        "tool_input": {"to": to, "message": "x"},
+        "tool_response": {"success": success},
+    }
+    return hook(store, event, payload)
+
+
+def wake(store, prompt="go on"):
+    return hook(store, "UserPromptSubmit", {"prompt": prompt})
+
+
+def test_no_file_means_every_hook_allows(store, monkeypatch):
+    monkeypatch.setenv(ps.OWN_ID_VAR, PEER)
+    for event in ps.HookEvent:
+        if event is not ps.HookEvent.SESSION_START:
+            assert hook(store, event, {"tool_name": "SendMessage", "tool_input": {"to": ORCH_NAME}}) == ps.ALLOW
+
+
+def test_session_start_exports_own_id(store, tmp_path, monkeypatch):
+    env = tmp_path / "env"
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(env))
+    hook(store, "SessionStart", {})
+    assert env.read_text() == f"export {ps.OWN_ID_VAR}={PEER}\n"
+
+
+def test_stop_rules(store, peer):
+    assert "working" in stop(store)
+    assert stop(store, stop_hook_active=True) is None  # loop guard
+    declare(store, "waiting", "CI running")
+    assert stop(store) is None
+    declare(store, "blocked", "needs review")
+    assert f"{ORCH_NAME} (session {ORCH})" in stop(store)
+    send(store, event="PostToolUse")
+    assert stop(store) is None
+
+
+def test_redeclare_rule(store, peer):
+    declare(store, "blocked", "needs review")
+    send(store, event="PostToolUse")
+    wake(
+        store,
+        f'<cross-session-message from="uds:/tmp/cc-socks/{ORCH_PID}.sock" from-name="{ORCH_NAME}">go</cross-session-message>',
+    )
+    assert "Re-declare" in stop(store)
+    declare(store, "blocked", "needs review")  # same block: no second message owed
+    assert stop(store) is None
+
+
+def test_commit_after_wake_needs_redeclare_and_new_message(store, peer, tmp_path):
+    declare(store, "blocked", "needs review")
+    send(store, event="PostToolUse")
+    wake(store)
+    hook(
+        store, "PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": str(tmp_path)}
+    )
+    assert "Re-declare" in stop(store)  # would otherwise stop under the stale block
+    declare(store, "blocked", "needs review")  # work moved on since the last message: tell the orchestrator again
+    assert "Message your orchestrator" in stop(store)
+
+
+def test_message_guard(store, peer):
+    assert send(store).refusal  # working: progress message refused
+    assert send(store, to="another-peer").refusal is None  # peers are not the orchestrator
+    declare(store, "done", "task complete")
+    assert send(store).refusal is None
+    assert send(store, event="PostToolUse").refusal is None
+    assert peer.read().escalated
+    assert send(store).refusal  # second message refused
+    assert send(store, to=f"{ORCH_NAME} [abc123]").refusal  # a ref suffix still names the orchestrator
+
+
+def test_reply_owed_by_uds_address_or_name(store, peer):
+    declare(store, "waiting", "timer")
+    wake(
+        store,
+        f'<cross-session-message from="uds:/tmp/cc-socks/{ORCH_PID}.sock" from-name="renamed">q?</cross-session-message>',
+    )
+    assert peer.read().reply_owed
+    assert send(store, to=f"uds:/tmp/cc-socks/{ORCH_PID}.sock").refusal is None
+    send(store, to=f"uds:/tmp/cc-socks/{ORCH_PID}.sock", event="PostToolUse")
+    assert not peer.read().reply_owed
+    wake(
+        store,
+        '<cross-session-message from="uds:/tmp/cc-socks/1.sock" from-name="someone-else">hi</cross-session-message>',
+    )
+    assert not peer.read().reply_owed
+
+
+def test_failed_send_does_not_escalate(store, peer):
+    declare(store, "blocked", "x")
+    send(store, event="PostToolUse", success=False)
+    assert not peer.read().escalated
+
+
+def test_milestones_never_touch_type_or_escalation(store, peer, tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "feat: thing",
+        ],
+        check=True,
+    )
+    declare(store, "blocked", "x")
+    result = hook(
+        store,
+        "PostToolUse",
+        {"tool_name": "Bash", "tool_input": {"command": "git commit -m 'feat: thing'"}, "cwd": str(repo)},
+    )
+    state = peer.read()
+    assert (state.status.type, state.status.description, state.escalated) == (
+        ps.StatusType.BLOCKED,
+        "committed: feat: thing",
+        False,
+    )
+    assert "task" in result.context
+    pr = {"command": "gh pr create --fill"}
+    result = hook(
+        store,
+        "PostToolUse",
+        {"tool_name": "Bash", "tool_input": pr, "tool_response": {"stdout": "https://github.com/a/b/pull/7\n"}},
+    )
+    assert peer.read().status.description == "opened PR https://github.com/a/b/pull/7"
+    assert "blocked" in result.context
+    assert hook(store, "PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}}) == ps.ALLOW
+
+
+def test_orchestrator_digest(store, peer):
+    def digest(**kw):
+        return ps.run_hook(
+            ps.HookEvent.USER_PROMPT_SUBMIT, {"session_id": ORCH, "prompt": "hi"}, store, sessions(**kw)
+        ).context
+
+    assert digest() is None  # working and busy: healthy
+    assert "idle while declared working" in digest(peer_status="idle")
+    assert "permission prompt" in digest(peer_state="blocked")
+    declare(store, "blocked", "needs review", "--task", "chunk 3")
+    line = digest()
+    assert line.splitlines()[1].startswith(f"repo-peer {PEER[:8]}: blocked: needs review [chunk 3] · 0m")
+    assert "has not messaged you" in line
+    assert "gone" in digest(peer_alive=False)
+
+
+def test_output_contract():
+    assert ps.HookResult("no").output(ps.HookEvent.STOP) == {"decision": "block", "reason": "no"}
+    deny = ps.HookResult("no").output(ps.HookEvent.PRE_TOOL_USE)["hookSpecificOutput"]
+    assert (deny["permissionDecision"], deny["permissionDecisionReason"]) == ("deny", "no")
+    ctx = ps.HookResult(context="c").output(ps.HookEvent.USER_PROMPT_SUBMIT)["hookSpecificOutput"]
+    assert ctx == {"hookEventName": "UserPromptSubmit", "additionalContext": "c"}
+    assert ps.ALLOW.output(ps.HookEvent.STOP) is None
+
+
+def test_hook_cli_fails_open(store, capsys):
+    ps.Cli(store).hook(ps.HookEvent.STOP, "not json")
+    out = capsys.readouterr()
+    assert out.out == "" and "peer-state hook Stop" in out.err

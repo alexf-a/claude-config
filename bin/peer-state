@@ -11,6 +11,7 @@ Usage:
     peer-state set <working|blocked|waiting|done> "<description>" [--task T]
     peer-state clear <peer_id or 8-char prefix>
     peer-state init <orchestrator_id> <peer_id>
+    peer-state hook <SessionStart|UserPromptSubmit|Stop|PreToolUse|PostToolUse>  (hook input on stdin)
 """
 
 from __future__ import annotations
@@ -18,12 +19,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Any, ClassVar
 
 ROOT = Path.home() / ".claude" / "peer-state"
 OWN_ID_VAR = "CLAUDE_PEER_SESSION_ID"
@@ -177,6 +182,323 @@ class StateStore:
         return file
 
 
+class Sessions:
+    """Live sessions, read-only, from `claude agents --json` (loaded once, on first use)."""
+
+    UDS = re.compile(r"uds:\S*?/(\d+)\.sock$")
+
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+        self._rows = rows
+
+    @property
+    def rows(self) -> list[dict[str, Any]]:
+        """All sessions; empty when the listing fails."""
+        if self._rows is None:
+            claude = shutil.which("claude") or "/opt/homebrew/bin/claude"
+            try:
+                out = subprocess.run(
+                    [claude, "agents", "--json"], check=False, capture_output=True, text=True, timeout=10
+                )
+                self._rows = json.loads(out.stdout or "[]")
+            except (OSError, subprocess.SubprocessError, ValueError):
+                self._rows = []
+        return self._rows
+
+    def by_id(self, session_id: str) -> dict[str, Any] | None:
+        """The live session with this ID."""
+        return next((r for r in self.rows if r.get("sessionId") == session_id), None)
+
+    def name_of(self, session_id: str) -> str | None:
+        """A session's current name."""
+        row = self.by_id(session_id)
+        return row.get("name") if row else None
+
+    def id_of_address(self, address: str) -> str | None:
+        """The session ID behind a `uds:/…/<pid>.sock` address."""
+        m = self.UDS.search(address)
+        if not m:
+            return None
+        return next((r.get("sessionId") for r in self.rows if r.get("pid") == int(m[1])), None)
+
+    def is_session(self, target: str, session_id: str) -> bool:
+        """Whether a SendMessage target (name, `name [ref]`, ID or uds address) names this session."""
+        target = re.sub(r"\s*\[[^\]]*\]$", "", target.strip())
+        if target.startswith("uds:"):
+            return self.id_of_address(target) == session_id
+        return target == session_id or target == self.name_of(session_id)
+
+
+class HookEvent(StrEnum):
+    """The Claude Code hook events peer-state handles."""
+
+    SESSION_START = "SessionStart"
+    USER_PROMPT_SUBMIT = "UserPromptSubmit"
+    STOP = "Stop"
+    PRE_TOOL_USE = "PreToolUse"
+    POST_TOOL_USE = "PostToolUse"
+
+
+@dataclass
+class HookResult:
+    """A hook's decision: an optional refusal and optional context for Claude."""
+
+    refusal: str | None = None
+    context: str | None = None
+
+    @staticmethod
+    def merge(results: list[HookResult]) -> HookResult:
+        """Combine handlers' results: the first refusal wins, contexts are joined."""
+        refusal = next((r.refusal for r in results if r.refusal), None)
+        context = "\n".join(r.context for r in results if r.context) or None
+        return HookResult(refusal, context)
+
+    def output(self, event: HookEvent) -> dict[str, Any] | None:
+        """The hook's stdout JSON per Claude Code's hook contract (exit code always 0)."""
+        if self.refusal and event is HookEvent.STOP:
+            return {"decision": "block", "reason": self.refusal}
+        if self.refusal and event is HookEvent.PRE_TOOL_USE:
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": event,
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": self.refusal,
+                }
+            }
+        if self.context:
+            return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": self.context}}
+        return None
+
+
+ALLOW = HookResult()
+DECLARE = 'peer state blocked|waiting|done "<description>" [--task "<task>"]'
+
+
+class Hook:
+    """One hook rule; subclasses set `event` and implement `run`."""
+
+    event: ClassVar[HookEvent]
+
+    def __init__(self, store: StateStore, sessions: Sessions) -> None:
+        self.store = store
+        self.sessions = sessions
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        """Decide for one hook call."""
+        raise NotImplementedError
+
+    def own(self, payload: dict[str, Any]) -> StateFile | None:
+        """The calling session's own state file, if it is a peer with an orchestrator."""
+        return self.store.own(payload.get("session_id", ""))
+
+    def orchestrator_label(self, file: StateFile) -> str:
+        """`<name> (session <id>)` for refusal messages."""
+        name = self.sessions.name_of(file.orchestrator_id) or "(not running)"
+        return f"{name} (session {file.orchestrator_id})"
+
+
+class ExportOwnId(Hook):
+    """Hook 0: export the session's own ID to its Bash commands."""
+
+    event = HookEvent.SESSION_START
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        env_file = os.environ.get("CLAUDE_ENV_FILE")
+        if env_file and payload.get("session_id"):
+            with open(env_file, "a") as f:
+                f.write(f"export {OWN_ID_VAR}={payload['session_id']}\n")
+        return ALLOW
+
+
+class OrchestratorDigest(Hook):
+    """Hook 1: show the orchestrator its peers that need attention."""
+
+    event = HookEvent.USER_PROMPT_SUBMIT
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        lines = [line for f in self.store.peers_of(payload.get("session_id", "")) if (line := self.line(f))]
+        if not lines:
+            return ALLOW
+        return HookResult(context="Peers needing attention (peer-state):\n" + "\n".join(lines))
+
+    def line(self, file: StateFile) -> str | None:
+        """One line for a peer that needs attention, else None."""
+        try:
+            state = file.read()
+        except (OSError, ValueError, KeyError, TypeError):
+            return f"? {file.peer_id[:8]}: unreadable state file {file.path}"
+        row = self.sessions.by_id(file.peer_id)
+        idle = row is not None and row.get("status") == "idle"
+        type_ = state.status.type
+        reasons = []
+        if row is None:
+            reasons.append("gone")
+        if type_.needs_escalation and not state.escalated:
+            reasons.append("has not messaged you")
+        if idle and type_ is StatusType.WORKING:
+            reasons.append("idle while declared working")
+        if idle and state.redeclare_owed:
+            reasons.append("stopped without re-declaring")
+        if row is not None and row.get("state") == "blocked" and type_ is not StatusType.BLOCKED:
+            reasons.append("Claude Code shows it blocked (a permission prompt?)")
+        if not reasons and not type_.needs_escalation:
+            return None
+        name = (row or {}).get("name", "?")
+        task = f" [{state.task}]" if state.task else ""
+        extra = f" · {', '.join(reasons)}" if reasons else ""
+        return f"{name} {file.peer_id[:8]}: {type_}: {state.status.description}{task} · {age(state.updated_at)}{extra}"
+
+
+class PeerWake(Hook):
+    """Hook 5: stamp the start of a peer's turn; note a message from the orchestrator."""
+
+    event = HookEvent.USER_PROMPT_SUBMIT
+    SENDER = re.compile(r'<cross-session-message from="([^"]*)" from-name="([^"]*)"')
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        file = self.own(payload)
+        if file is None:
+            return ALLOW
+        state = file.read()
+        state.woken_at = now()
+        orch = file.orchestrator_id
+        for address, name in self.SENDER.findall(payload.get("prompt", "")):
+            if self.sessions.id_of_address(address) == orch or name == self.sessions.name_of(orch):
+                state.reply_owed = True
+        file.write(state)
+        return ALLOW
+
+
+class StopGuard(Hook):
+    """Hook 2: a peer goes idle only in a declared, escalated state."""
+
+    event = HookEvent.STOP
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        file = self.own(payload)
+        if file is None or payload.get("stop_hook_active"):
+            return ALLOW  # second refusal in a row: let it stop; the orchestrator sees it as stale
+        state = file.read()
+        if state.redeclare_owed:
+            return HookResult(
+                f"You were woken after your last `peer state`. Re-declare your state for this turn: {DECLARE}"
+            )
+        if state.status.type is StatusType.WORKING:
+            return HookResult(f"Your state says working. Declare why you are stopping: {DECLARE}")
+        if state.status.type.needs_escalation and not state.escalated:
+            return HookResult(
+                f"You are {state.status.type}. Message your orchestrator {self.orchestrator_label(file)} once "
+                "with SendMessage: what you need, or what is done."
+            )
+        return ALLOW
+
+
+class MessageGuard(Hook):
+    """Hook 3: no progress messages to the orchestrator."""
+
+    event = HookEvent.PRE_TOOL_USE
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        file = self.own(payload)
+        if file is None or payload.get("tool_name") != "SendMessage":
+            return ALLOW
+        if not self.sessions.is_session(str(payload.get("tool_input", {}).get("to", "")), file.orchestrator_id):
+            return ALLOW
+        state = file.read()
+        if (state.status.type.needs_escalation and not state.escalated) or state.reply_owed:
+            return ALLOW
+        return HookResult(
+            "No progress messages: your state file is the progress report. Message your orchestrator only once "
+            "after `peer state blocked|done`, or to answer it."
+        )
+
+
+class MessageSent(Hook):
+    """Hook 4: a message to the orchestrator escalates and answers."""
+
+    event = HookEvent.POST_TOOL_USE
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        file = self.own(payload)
+        if file is None or payload.get("tool_name") != "SendMessage":
+            return ALLOW
+        if not (payload.get("tool_response") or {}).get("success"):
+            return ALLOW
+        if not self.sessions.is_session(str(payload.get("tool_input", {}).get("to", "")), file.orchestrator_id):
+            return ALLOW
+        state = file.read()
+        state.escalated, state.reply_owed, state.updated_at = True, False, now()
+        file.write(state)
+        return ALLOW
+
+
+class Milestone(Hook):
+    """Hook 6: a commit or a new PR updates the description, never the type."""
+
+    event = HookEvent.POST_TOOL_USE
+    COMMIT = re.compile(r"\bgit\b[^|;&]*\bcommit\b")
+    PR_CREATE = re.compile(r"\bgh\s+pr\s+create\b")
+    PR_URL = re.compile(r"https://github\.com/\S+/pull/\d+")
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        file = self.own(payload)
+        if file is None or payload.get("tool_name") != "Bash":
+            return ALLOW
+        command = str(payload.get("tool_input", {}).get("command", ""))
+        if self.COMMIT.search(command):
+            subject = self.subject(payload.get("cwd", "."))
+            return self.describe(
+                file, f"committed: {subject}", "If the chunk advanced, move `task` on: peer state … --task"
+            )
+        if self.PR_CREATE.search(command):
+            url = self.PR_URL.search(str((payload.get("tool_response") or {}).get("stdout", "")))
+            return self.describe(
+                file,
+                f"opened PR {url[0] if url else ''}".strip(),
+                'Now set blocked: peer state blocked "PR awaiting Alex"',
+            )
+        return ALLOW
+
+    @staticmethod
+    def subject(cwd: str) -> str:
+        """The last commit's subject line."""
+        out = subprocess.run(
+            ["git", "-C", cwd, "log", "-1", "--format=%s"], check=False, capture_output=True, text=True, timeout=10
+        )
+        return out.stdout.strip()
+
+    @staticmethod
+    def describe(file: StateFile, description: str, reminder: str) -> HookResult:
+        """Set the description and bump updated_at; type and escalation stay."""
+        state = file.read()
+        state.status.description, state.updated_at = description, now()
+        file.write(state)
+        return HookResult(context=f"peer-state: description set to {description!r}. {reminder}")
+
+
+ALL_HOOKS: tuple[type[Hook], ...] = (
+    ExportOwnId,
+    OrchestratorDigest,
+    PeerWake,
+    StopGuard,
+    MessageGuard,
+    MessageSent,
+    Milestone,
+)
+
+
+def age(stamp: str) -> str:
+    """How long ago a timestamp was, e.g. `5m`, `3h`, `2d`."""
+    minutes = int((datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds() // 60)
+    if minutes < 60:
+        return f"{minutes}m"
+    return f"{minutes // 60}h" if minutes < 1440 else f"{minutes // 1440}d"
+
+
+def run_hook(event: HookEvent, payload: dict[str, Any], store: StateStore, sessions: Sessions) -> HookResult:
+    """Run every handler for an event and merge their results."""
+    return HookResult.merge([cls(store, sessions).run(payload) for cls in ALL_HOOKS if cls.event is event])
+
+
 class Cli:
     """The `peer-state` command line."""
 
@@ -195,6 +517,7 @@ class Cli:
         i = sub.add_parser("init", help="create a peer's state file (used by peer)")
         i.add_argument("orchestrator_id")
         i.add_argument("peer_id")
+        sub.add_parser("hook", help="run a Claude Code hook (input on stdin)").add_argument("event", type=HookEvent)
         return p
 
     def run(self, argv: list[str]) -> int:
@@ -211,7 +534,19 @@ class Cli:
                     return 1
             case "init":
                 print(self.store.init(args.orchestrator_id, args.peer_id).path)
+            case "hook":
+                self.hook(args.event, sys.stdin.read())
         return 0
+
+    def hook(self, event: HookEvent, stdin: str) -> None:
+        """Run a hook, failing open: hooks are global, so only a deliberate refusal may block."""
+        try:
+            out = run_hook(event, json.loads(stdin), self.store, Sessions()).output(event)
+        except Exception as e:  # noqa: BLE001
+            print(f"peer-state hook {event}: {e!r}", file=sys.stderr)
+            return
+        if out:
+            print(json.dumps(out))
 
     def set(self, type_: StatusType, description: str, task: str | None) -> int:
         """Declare the calling session's state."""
