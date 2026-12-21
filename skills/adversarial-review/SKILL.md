@@ -59,7 +59,7 @@ The reviewer only reports. You, the coding agent, now act on its findings withou
    - Load `EnterPlanMode` with `ToolSearch` (`select:EnterPlanMode,ExitPlanMode`) and call it.
    - Write a plan file in the project's plans directory (`plansDirectory` in `.claude/settings.json`, never under `docs/`). For each PR-changing finding give: the finding, why it changes the code, intent or design, your recommendation (accept, reject or modify) with the reasoning, and what the change would touch.
    - Present it with `ExitPlanMode`, and implement nothing from it until Alex answers.
-   - In a peer session with an orchestrator, skip plan mode, since nobody may be attached to answer it: write the plan file, run `peer state blocked "review findings need Alex"`, and message the orchestrator once. It brings them to Alex and relays his answer.
+   - In a peer session with an orchestrator, skip plan mode, since nobody may be attached to answer it: write the plan file, declare `blocked` with `peer state`, and message the orchestrator once. It brings them to Alex and relays his answer.
 5. **Report.** List every finding with its verdict, which local fixes were made, and which findings went to the plan. Findings you refuted go in the list so Alex can disagree.
 
 Do not commit because of a review: commits follow the approval mode in CLAUDE.md.
