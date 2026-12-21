@@ -419,3 +419,28 @@ def test_hook_cli_fails_open(store, capsys):
     ps.Cli(store).hook(ps.HookEvent.STOP, "not json")
     out = capsys.readouterr()
     assert out.out == "" and "peer-state hook Stop" in out.err
+
+
+def test_change_approval_and_reviewer(store, peer, capsys):
+    cli = ps.Cli(store, sessions())
+    assert cli.run(["approval", "agent"]) == 0
+    assert cli.run(["reviewer", NAME[:4]]) == 1  # a prefix of a name is not a session
+    assert cli.run(["reviewer", PEER[:8]]) == 0  # an ID prefix resolves to the session's name
+    assert (peer.read().peer.approval, peer.read().peer.reviewer) == (ps.ApprovalMode.AGENT, NAME)
+    assert cli.run(["reviewer", "orchestrator"]) == 0
+    assert "Agent Approval" in start(store, source="compact").context
+    with pytest.raises(SystemExit):
+        cli.run(["approval", "nobody"])
+
+
+def test_solo_peer_cannot_name_an_orchestrator_reviewer(store, monkeypatch):
+    store.init(identity())
+    start(store)
+    monkeypatch.setenv(ps.OWN_ID_VAR, PEER)
+    assert ps.Cli(store, sessions()).run(["reviewer", "orchestrator"]) == 1
+    assert ps.Cli(store, sessions()).run(["approval", "alex"]) == 0
+
+
+def test_change_outside_a_peer_fails(store, monkeypatch):
+    monkeypatch.setenv(ps.OWN_ID_VAR, "nobody")
+    assert ps.Cli(store, sessions()).run(["approval", "alex"]) == 1

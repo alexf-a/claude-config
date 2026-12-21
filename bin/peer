@@ -8,6 +8,8 @@ usage() {
 usage: peer <branch> "<briefing>" [flags...]
        peer --no-worktree <name> "<briefing>" [flags...]
        peer state <working|blocked|waiting|done> "<description>" [--task "<task>"]
+       peer state approval <alex|agent|both>       (only on Alex's word)
+       peer state reviewer <advisor|orchestrator|session name>   (only on Alex's word)
        peer state clear <peer name, or its session ID or a prefix of it>
        peer --help
 
@@ -101,7 +103,7 @@ here=$(dirname "$(realpath "$0")")
 # peer state …: declare this session's state, or clear a peer's file (peer-state does the work).
 if [ "${1-}" = state ]; then
   shift
-  if [ "${1-}" = clear ]; then exec "$here/peer-state" "$@"; fi
+  case "${1-}" in clear | approval | reviewer) exec "$here/peer-state" "$@" ;; esac
   exec "$here/peer-state" set "$@"
 fi
 worktree=1

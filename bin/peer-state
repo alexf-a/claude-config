@@ -12,6 +12,8 @@ See "Multi-peer workflow" in ~/.claude/CLAUDE.md.
 
 Usage:
     peer-state set <working|blocked|waiting|done> "<description>" [--task T]
+    peer-state approval <alex|agent|both>      (when Alex changes the peer's approval mode)
+    peer-state reviewer <advisor|orchestrator|session name>   (when Alex changes its reviewing agent)
     peer-state clear <peer name, or its session ID or a prefix of it>
     peer-state init <name> --dir D [--orchestrator ID] [--branch B] [--reviewer R] [--approval M]
     peer-state hook <SessionStart|UserPromptSubmit|Stop|PreToolUse|PostToolUse>  (hook input on stdin)
@@ -31,6 +33,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 ROOT = Path.home() / ".claude" / "peer-state"
@@ -696,8 +699,9 @@ def run_hook(event: HookEvent, payload: dict[str, Any], store: StateStore, sessi
 class Cli:
     """The `peer-state` command line."""
 
-    def __init__(self, store: StateStore | None = None) -> None:
+    def __init__(self, store: StateStore | None = None, sessions: Sessions | None = None) -> None:
         self.store = store or StateStore()
+        self.sessions = sessions or Sessions()
 
     def parser(self) -> argparse.ArgumentParser:
         """Build the argument parser."""
@@ -707,6 +711,9 @@ class Cli:
         s.add_argument("type", type=StatusType, choices=list(StatusType))
         s.add_argument("description")
         s.add_argument("--task")
+        a = sub.add_parser("approval", help="change this peer's approval mode (on Alex's word)")
+        a.add_argument("mode", type=ApprovalMode, choices=list(ApprovalMode))
+        sub.add_parser("reviewer", help="change this peer's reviewing agent (on Alex's word)").add_argument("who")
         sub.add_parser("clear", help="delete a peer's record").add_argument("key", help="name, or session ID prefix")
         i = sub.add_parser("init", help="create a peer's record before its session starts (used by peer)")
         i.add_argument("name")
@@ -724,6 +731,10 @@ class Cli:
         match args.command:
             case "set":
                 return self.set(args.type, args.description, args.task)
+            case "approval":
+                return self.change(lambda peer, _: setattr(peer, "approval", args.mode))
+            case "reviewer":
+                return self.change(lambda peer, file: setattr(peer, "reviewer", self.reviewer(args.who, file)))
             case "clear":
                 try:
                     print(f"cleared {self.store.clear(args.key).path}")
@@ -750,6 +761,37 @@ class Cli:
             return
         if out:
             print(json.dumps(out))
+
+    def change(self, edit: Callable[[Identity, StateFile], None]) -> int:
+        """Change the calling peer's identity in its record; it is told the new value at its next start."""
+        file = self.store.own(os.environ.get(OWN_ID_VAR, ""))
+        if file is None:
+            print("peer-state: this session is not a peer; nothing changed", file=sys.stderr)
+            return 1
+        state = file.read()
+        try:
+            edit(state.peer, file)
+        except ValueError as e:
+            print(f"peer-state: {e}", file=sys.stderr)
+            return 1
+        file.write(state)
+        print(f"approval mode: {state.peer.approval.text}; reviewing agent: {state.peer.reviewer}")
+        return 0
+
+    def reviewer(self, who: str, file: StateFile) -> str:
+        """Validate a reviewing agent: a Reviewer, or the name of exactly one live session.
+
+        Raises:
+            ValueError: when it is neither, or `orchestrator` for a peer without one.
+        """
+        if who == Reviewer.ORCHESTRATOR and not file.orchestrator_id:
+            raise ValueError("this peer has no orchestrator")
+        if who in tuple(Reviewer):
+            return who
+        names = {r.get("name") for r in self.sessions.rows if r.get("name") == who or r.get("sessionId", "").startswith(who)}
+        if len(names - {None}) != 1:
+            raise ValueError(f"{who!r} matches no single named session in claude agents")
+        return next(iter(names - {None}))
 
     def set(self, type_: StatusType, description: str, task: str | None) -> int:
         """Declare the calling session's state."""
