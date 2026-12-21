@@ -39,5 +39,64 @@
   "theme": "dark",
   "enabledMcpjsonServers": [
     "icloud-real"
-  ]
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook SessionStart",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook UserPromptSubmit",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook Stop",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook PreToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "SendMessage|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/uv run --script ~/.claude/bin/peer-state hook PostToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
 }
