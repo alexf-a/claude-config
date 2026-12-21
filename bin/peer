@@ -8,8 +8,8 @@ usage() {
 usage: peer <branch> "<briefing>" [flags...]
        peer --no-worktree <name> "<briefing>" [flags...]
        peer state <working|blocked|waiting|done> "<description>" [--task "<task>"]
-       peer state approval <alex|agent|both>       (only on Alex's word)
-       peer state reviewer <advisor|orchestrator|session name>   (only on Alex's word)
+       peer state approval <alex|agent|both>
+       peer state reviewer <advisor|orchestrator|session name>
        peer state clear <peer name, or its session ID or a prefix of it>
        peer --help
 
@@ -23,7 +23,7 @@ For a long briefing:
   )"
 --no-worktree <name> starts a peer with no worktree or branch, e.g. for research:
 it runs in the current folder (any folder, not only a repo), named
-<folder>-<name>, and changes no tracked files there.
+<folder>-<name>.
 
 Flags after the briefing go to `claude` as-is (e.g. --model opus --effort high),
 except:
@@ -32,8 +32,7 @@ except:
   --reviewer <who>    the peer's reviewing agent: advisor (the default),
                       orchestrator (the calling session), or another session's
                       name or ID (as in claude agents).
-  --approval <mode>   alex, agent, or both (the default: the reviewing agent
-                      reviews, then Alex approves).
+  --approval <mode>   alex, agent, or both (the default).
 The briefing names neither the reviewer nor the approval mode.
 e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus --reviewer orchestrator
 
@@ -60,10 +59,8 @@ What it does:
   (…/_solo/<name>.json when run from a plain shell): its folder, branch,
   reviewer, approval mode and, with an orchestrator, declared state. The session claims the record when
   it starts, and a hook tells it who it is at every start, resume, compaction
-  and /clear. With an orchestrator, hooks also make the peer declare its state
-  (peer state …), message the orchestrator once when blocked or done, and send
-  no other messages to it; the orchestrator sees peers needing attention in its
-  prompt context.
+  and /clear. With an orchestrator, hooks also enforce the state and messaging
+  rules of CLAUDE.md's Multi-peer workflow.
 - Adds the worktree to the most recently used VS Code window (code --add), so a
   repo's peers share one window and their diffs show in Source Control. Focus the
   repo's window first. Save that window once as a workspace (File > Save Workspace
