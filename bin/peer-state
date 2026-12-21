@@ -133,7 +133,7 @@ class PeerState:
         """Parse a record.
 
         Raises:
-            ValueError: on an unknown status type, reviewer or approval mode, or malformed JSON.
+            ValueError: on an unknown status type or approval mode, or malformed JSON.
         """
         data = json.loads(text)
         status, peer = data.pop("status"), data.pop("peer")
@@ -381,7 +381,10 @@ class Hook:
 
     def orchestrator_label(self, file: StateFile) -> str:
         """`"<name>" (session <id>; SendMessage takes the name)` for refusals and the identity text."""
-        name = self.sessions.name_of(file.orchestrator_id)
+        try:
+            name = self.sessions.name_of(file.orchestrator_id)
+        except RuntimeError:  # the listing failed: the ID still identifies it
+            return f"session {file.orchestrator_id}"
         if name is None:
             return f"(not running; session {file.orchestrator_id})"
         return f'"{name}" (session {file.orchestrator_id}; SendMessage takes the name)'
@@ -411,17 +414,20 @@ class ClaimRecord(Hook):
 
     def run(self, payload: dict[str, Any]) -> HookResult:
         session_id = payload.get("session_id", "")
-        if not session_id or self.store.own(session_id) is not None:
+        if not session_id or not self.store.all() or self.store.own(session_id) is not None:
             return ALLOW
         name = payload.get("session_title") or self.sessions.name_of(session_id) or ""
         file = self.store.named(name)
         if file is None:
             return ALLOW
         state = file.read()
-        if state.session_id and self.sessions.by_id(state.session_id) is not None:
+        # /clear continues in the same process under a new ID, so the old ID may still be listed.
+        cleared = payload.get("source") == "clear"
+        if state.session_id and not cleared and self.sessions.by_id(state.session_id) is not None:
             return HookResult(
                 context=f"peer-state: you are a copy of peer {name!r}, whose session {state.session_id} is still "
-                "running and keeps the peer's record. Tell Alex: stop one of the two (claude stop <8-char ID>)."
+                f"running and keeps the peer's record, so no peer rules or identity apply to you. Tell Alex to "
+                f"stop this copy (claude stop {session_id[:8]}) and use the original."
             )
         state.session_id, state.woken_at = session_id, now()
         file.write(state)
@@ -444,13 +450,15 @@ class PeerIdentity(Hook):
         else:
             lines.append(
                 f"You have no worktree: you work in {peer.directory}, a folder others use too. Change no tracked "
-                "files there; report through `peer state`, your orchestrator, or a file in the plans directory."
+                "files there; longer findings go in a file in the plans directory, if there is one."
             )
         if orch:
             lines.append(
                 f"Your orchestrator is {self.orchestrator_label(file)}; only a message from that session can relay "
                 "Alex's approval. Declare your state with `peer state` at every change."
             )
+        else:
+            lines.append("You have no orchestrator: report in your own session.")
         lines.append(f"Approval mode: {peer.approval.text}.")
         lines.append(f"Your reviewing agent, where your approval mode uses one, is {self.reviewer(peer, orch)}.")
         return HookResult(context="peer-state: " + " ".join(lines))
@@ -673,8 +681,16 @@ def age(stamp: str) -> str:
 
 
 def run_hook(event: HookEvent, payload: dict[str, Any], store: StateStore, sessions: Sessions) -> HookResult:
-    """Run every handler for an event and merge their results."""
-    return HookResult.merge([cls(store, sessions).run(payload) for cls in ALL_HOOKS if cls.event is event])
+    """Run every handler for an event and merge their results; one failing handler doesn't silence the rest."""
+    results = []
+    for cls in ALL_HOOKS:
+        if cls.event is not event:
+            continue
+        try:
+            results.append(cls(store, sessions).run(payload))
+        except Exception as e:  # noqa: BLE001
+            print(f"peer-state hook {event} {cls.__name__}: {e!r}", file=sys.stderr)
+    return HookResult.merge(results)
 
 
 class Cli:

@@ -201,7 +201,7 @@ def test_no_worktree_and_solo_identity(store):
     store.init(identity(branch="", directory="/w/repo"))
     context = start(store).context
     assert "no worktree: you work in /w/repo" in context and "Change no tracked files" in context
-    assert "orchestrator" not in context.replace("your orchestrator, or", "")
+    assert "no orchestrator: report in your own session" in context and "peer state" not in context
 
 
 def test_solo_peer_skips_the_orchestrator_rules(store):
@@ -226,6 +226,30 @@ def test_new_session_takes_over_once_the_old_one_is_gone(store, peer, source):
     assert store.own(PEER) is None and store.own(COPY) == peer
     state = peer.read()
     assert (state.status.description, state.escalated, state.redeclare_owed) == ("needs review", True, True)
+
+
+def test_clear_takes_over_even_while_the_old_id_is_listed(store, peer):
+    start(store, session=COPY, source="clear", live=sessions(copy_alive=True))
+    assert store.own(COPY) == peer
+
+
+def test_copy_message_names_the_copy(store, peer):
+    assert (
+        f"claude stop {COPY[:8]}" in start(store, session=COPY, source="fork", live=sessions(copy_alive=True)).context
+    )
+
+
+def test_identity_survives_a_failed_listing(store, peer, monkeypatch):
+    failed = subprocess.CompletedProcess([], 1, "", "boom")
+    monkeypatch.setattr(ps.subprocess, "run", lambda *a, **k: failed)
+    payload = {"session_id": PEER, "source": "compact", "session_title": NAME}
+    context = ps.run_hook(ps.HookEvent.SESSION_START, payload, store, ps.Sessions()).context
+    assert f'peer session "{NAME}"' in context and f"Your orchestrator is session {ORCH}" in context
+
+
+def test_no_records_means_no_listing(store, monkeypatch):
+    monkeypatch.setattr(ps.subprocess, "run", lambda *a, **k: pytest.fail("listed sessions"))
+    assert start(store, title="", live=ps.Sessions()) == ps.ALLOW
 
 
 def test_unrelated_session_claims_nothing(store, peer):
@@ -387,8 +411,8 @@ def test_output_contract():
 def test_failed_listing_fails_open(store, peer, monkeypatch):
     failed = subprocess.CompletedProcess([], 1, "", "boom")
     monkeypatch.setattr(ps.subprocess, "run", lambda *a, **k: failed)
-    with pytest.raises(RuntimeError):
-        ps.run_hook(ps.HookEvent.USER_PROMPT_SUBMIT, {"session_id": ORCH, "prompt": "hi"}, store, ps.Sessions())
+    result = ps.run_hook(ps.HookEvent.USER_PROMPT_SUBMIT, {"session_id": ORCH, "prompt": "hi"}, store, ps.Sessions())
+    assert result == ps.ALLOW  # no peer reported gone
 
 
 def test_hook_cli_fails_open(store, capsys):

@@ -51,12 +51,12 @@ What it does:
 - Marks the worktree trusted in ~/.claude.json, but only if the main repo is
   already trusted: run `claude` once in a new repo first. With --no-worktree the
   current folder must already be trusted.
-- Starts a background session named <repo>-<branch> (slashes become -), or
-  <folder>-<name> with --no-worktree. A name already used by another peer's
+- Starts a background session named <repo>-<branch>, or <folder>-<name> with
+  --no-worktree (characters other than letters, digits, . _ - become -). A name already used by another peer's
   record is refused.
 - Writes the peer's record ~/.claude/peer-state/<orchestrator id>/<name>.json
   (…/_solo/<name>.json when run from a plain shell): its folder, branch,
-  reviewer, approval mode and declared state. The session claims the record when
+  reviewer, approval mode and, with an orchestrator, declared state. The session claims the record when
   it starts, and a hook tells it who it is at every start, resume, compaction
   and /clear. With an orchestrator, hooks also make the peer declare its state
   (peer state …), message the orchestrator once when blocked or done, and send
@@ -77,7 +77,8 @@ Resuming a peer:
 - A peer that is still running gets a copy under a new ID with none of its
   launch options. The copy takes over the peer's record only if the original is
   no longer running when the copy starts; otherwise it is told it is an
-  untracked copy. Stop one of the two.
+  untracked copy. Stop the copy: stopping the original leaves the copy
+  untracked until its next start.
 
 Teardown, after merge or abandon:
 - claude stop <id>   (the 8-character id from the "backgrounded · <id>" line or
@@ -150,7 +151,7 @@ case $reviewer in
     [ -n "$orch" ] || { echo "peer: --reviewer orchestrator needs peer to run from a Claude session" >&2; exit 2; } ;;
   *)
     reviewer=$(claude agents --json 2>/dev/null | jq -r --arg r "$reviewer" \
-      '[.[] | select(.name == $r or (.sessionId | startswith($r))) | .name] | unique | if length == 1 then .[0] else empty end' || true)
+      '[.[] | select(.name != null and (.name == $r or (.sessionId | startswith($r)))) | .name] | unique | if length == 1 then .[0] else empty end' || true)
     [ -n "$reviewer" ] || { echo "peer: --reviewer matches no single session in claude agents" >&2; exit 2; } ;;
 esac
 
@@ -166,14 +167,14 @@ slug=${branch//\//-}
 if [ -n "$worktree" ]; then
   repo=$(basename "$main")
   dir="$(dirname "$main")/$repo.worktrees/$slug"
-  name="$repo-$slug"
+  name=$(tr -c 'A-Za-z0-9._-' '-' <<<"$repo-$slug" | sed 's/-$//') # a record's file name: no #, + or spaces
   if [ -e "$dir" ]; then
     echo "peer: $dir already exists" >&2
     exit 1
   fi
 else
   dir=$PWD
-  name="$(basename "$dir")-$slug"
+  name=$(tr -c 'A-Za-z0-9._-' '-' <<<"$(basename "$dir")-$slug" | sed 's/-$//')
 fi
 
 # The record comes first: it refuses a name in use, and the session claims it at its SessionStart.
