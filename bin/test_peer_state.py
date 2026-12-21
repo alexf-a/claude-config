@@ -498,6 +498,7 @@ def test_adopt_main_checkout_or_solo(store, repo):
         (("nobody",), {}),
         (("has spaces",), {"name": "has spaces"}),  # not a name peer gives, so a resumed copy could never claim it
         ((NAME, "--orchestrator", "nobody"), {}),
+        ((NAME, "--orchestrator", PEER[:8]), {}),  # a peer adopting itself names its orchestrator
         ((NAME, "--reviewer", "orchestrator"), {}),  # a solo peer has no orchestrator to review
     ],
 )

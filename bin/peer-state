@@ -825,6 +825,10 @@ class Cli:
                     raise ValueError(f"orchestrator {orchestrator!r} matches {len(found)} running sessions")
                 orch = found[0]["sessionId"]
             row = rows[0]
+            if orch == row["sessionId"]:
+                raise ValueError(
+                    'a peer is not its own orchestrator: pass --orchestrator <its orchestrator>, or "" for none'
+                )
             peer = Identity(
                 row.get("name") or "",
                 row["cwd"],

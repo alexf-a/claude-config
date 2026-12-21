@@ -71,7 +71,8 @@ What it does:
 
 Adopting a running peer that has no record (e.g. started before records existed):
 - Run peer adopt from its orchestrator's session, or pass --orchestrator (a
-  session name or ID). From a plain shell without it, the peer is solo.
+  session name or ID). From a plain shell without it, the peer is solo. A peer
+  adopts itself with peer adopt <its name> --orchestrator <its orchestrator>.
   --reviewer and --approval as above.
 - It records the session's folder and, when that folder is a linked worktree,
   its branch. The session must be running, the only live one with its name (or
