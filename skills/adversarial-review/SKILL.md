@@ -1,12 +1,12 @@
 ---
 name: adversarial-review
-description: Adversarial code review of the current change by a fresh agent that has no access to this conversation. Wraps the code-review skill. Use only when the user types /adversarial-review or directly asks for a full code review ("adversarial review", "fresh-eyes review", "red-team this diff"). Never run it on your own, for example after drafting a chunk or before presenting one.
+description: Adversarial code review of the current change by a fresh agent that has no access to this conversation. Wraps the code-review skill. Use when the user types /adversarial-review or directly asks for a full code review ("adversarial review", "fresh-eyes review", "red-team this diff"), and at the end of a phase or task as CLAUDE.md's "Implementing Phases/Tasks" requires. Never run it on your own otherwise, for example after drafting a chunk or before presenting one.
 argument-hint: "[target] [--model opus|sonnet|fable|haiku] [--effort low|medium|high|xhigh|max] [--level low|medium|high|xhigh] [extra code-review flags]"
 ---
 
 # Adversarial review
 
-Only run this when the user invoked it or asked directly for a full code review. It is not a step of the chunk loop: do not run it after drafting a chunk, before presenting one, or to double-check your own work.
+Run this when the user invoked it or asked directly for a full code review, or at the end of a phase or task as CLAUDE.md's "Implementing Phases/Tasks" requires. It is not a step of the chunk loop: do not run it after drafting a chunk, before presenting one, or to double-check your own work.
 
 Run `code-review` through a fresh subagent that knows nothing about this conversation, so it judges the change as a stranger would. Do not review the code yourself.
 
@@ -54,11 +54,12 @@ The reviewer only reports. You, the coding agent, now act on its findings withou
    - **Approve**: the finding is real and you will fix it.
    - **Refute**: the finding is wrong, already handled, or out of scope. Take no further action on it.
 2. **Classify each approved finding.** It is *PR-changing* if fixing it would fundamentally alter the code's intent, the solution design, or the plan's chunk definition (for example a different approach, a changed public interface or behaviour, a new dependency, or a different scope). Otherwise it is a *local fix* (a bug, edge case, missing test, wrong error handling, a rule violation).
-3. **Implement the approved local fixes now**, directly in the working tree, as part of the current chunk. Re-run the project's checks (`ruff check`, `ruff format --check`, `pytest`, or the relevant subset) and report the result.
+3. **Implement the approved local fixes now**, directly in the working tree, as part of the current chunk (at the end of a phase or task: as one follow-up `fix:` chunk). Re-run the project's checks (`ruff check`, `ruff format --check`, `pytest`, or the relevant subset) and report the result.
 4. **PR-changing findings: always stop for Alex, and only then.** If there is at least one, you must do this. If there are none, do not enter plan mode.
    - Load `EnterPlanMode` with `ToolSearch` (`select:EnterPlanMode,ExitPlanMode`) and call it.
    - Write a plan file in the project's plans directory (`plansDirectory` in `.claude/settings.json`, never under `docs/`). For each PR-changing finding give: the finding, why it changes the code, intent or design, your recommendation (accept, reject or modify) with the reasoning, and what the change would touch.
    - Present it with `ExitPlanMode`, and implement nothing from it until Alex answers.
+   - In a peer session with an orchestrator, skip plan mode, since nobody may be attached to answer it: write the plan file, run `peer state blocked "review findings need Alex"`, and message the orchestrator once. It brings them to Alex and relays his answer.
 5. **Report.** List every finding with its verdict, which local fixes were made, and which findings went to the plan. Findings you refuted go in the list so Alex can disagree.
 
-Do not commit because of a review; commits still need Alex's explicit approval.
+Do not commit because of a review: commits follow the approval mode in CLAUDE.md.
