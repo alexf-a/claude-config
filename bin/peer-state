@@ -72,6 +72,7 @@ class PeerState:
     woken_at: str = field(default_factory=now)
     escalated: bool = False
     reply_owed: bool = False
+    last_refusal: str | None = None  # the Stop hook's last refusal, for its loop guard
 
     @classmethod
     def start(cls) -> PeerState:
@@ -375,21 +376,31 @@ class StopGuard(Hook):
 
     def run(self, payload: dict[str, Any]) -> HookResult:
         file = self.own(payload)
-        if file is None or payload.get("stop_hook_active"):
-            return ALLOW  # second refusal in a row: let it stop; the orchestrator sees it as stale
+        if file is None:
+            return ALLOW
         state = file.read()
+        reason = self.reason(state, file)
+        # Loop guard: stop_hook_active stays true for the whole continuation, so allow only a repeated refusal;
+        # a new one (working, then blocked without a message) still fires. The orchestrator sees a stuck peer as stale.
+        if reason is not None and payload.get("stop_hook_active") and reason == state.last_refusal:
+            reason = None
+        if reason != state.last_refusal:
+            state.last_refusal = reason
+            file.write(state)
+        return HookResult(reason)
+
+    def reason(self, state: PeerState, file: StateFile) -> str | None:
+        """Why this peer may not stop now, or None."""
         if state.redeclare_owed:
-            return HookResult(
-                f"You were woken after your last `peer state`. Re-declare your state for this turn: {DECLARE}"
-            )
+            return f"You were woken after your last `peer state`. Re-declare your state for this turn: {DECLARE}"
         if state.status.type is StatusType.WORKING:
-            return HookResult(f"Your state says working. Declare why you are stopping: {DECLARE}")
+            return f"Your state says working. Declare why you are stopping: {DECLARE}"
         if state.status.type.needs_escalation and not state.escalated:
-            return HookResult(
+            return (
                 f"You are {state.status.type}. Message your orchestrator {self.orchestrator_label(file)} once "
                 "with SendMessage: what you need, or what is done."
             )
-        return ALLOW
+        return None
 
 
 class MessageGuard(Hook):

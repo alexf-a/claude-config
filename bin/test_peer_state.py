@@ -134,7 +134,10 @@ def test_session_start_exports_own_id(store, tmp_path, monkeypatch):
 
 def test_stop_rules(store, peer):
     assert "working" in stop(store)
-    assert stop(store, stop_hook_active=True) is None  # loop guard
+    assert stop(store, stop_hook_active=True) is None  # loop guard: the same refusal again
+    assert "working" in stop(store)  # a fresh turn refuses again
+    declare(store, "blocked", "needs review")
+    assert "Message your orchestrator" in stop(store, stop_hook_active=True)  # a new refusal still fires
     declare(store, "waiting", "CI running")
     assert stop(store) is None
     declare(store, "blocked", "needs review")
