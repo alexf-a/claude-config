@@ -1,0 +1,229 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# ///
+"""peer-state: per-peer workflow state files for the multi-peer workflow.
+
+A peer's file lives at ~/.claude/peer-state/<orchestrator_id>/<peer_id>.json; the
+folder is the index. See "Multi-peer workflow" in ~/.claude/CLAUDE.md.
+
+Usage:
+    peer-state set <working|blocked|waiting|done> "<description>" [--task T]
+    peer-state clear <peer_id or 8-char prefix>
+    peer-state init <orchestrator_id> <peer_id>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+
+ROOT = Path.home() / ".claude" / "peer-state"
+OWN_ID_VAR = "CLAUDE_PEER_SESSION_ID"
+
+
+def now() -> str:
+    """Current UTC time, ISO 8601 with microseconds (same-second events must order)."""
+    return datetime.now(UTC).isoformat()
+
+
+class StatusType(StrEnum):
+    """What a peer is doing; the only place this vocabulary lives."""
+
+    WORKING = "working"
+    BLOCKED = "blocked"  # needs someone: a decision, a review, an approval
+    WAITING = "waiting"  # a self-wait (timer, running job); needs nobody
+    DONE = "done"
+
+    @property
+    def needs_escalation(self) -> bool:
+        """Whether this state must be told to the orchestrator once."""
+        return self in (StatusType.BLOCKED, StatusType.DONE)
+
+
+@dataclass
+class Status:
+    """The declared status: a type and a very short description."""
+
+    type: StatusType
+    description: str
+
+
+@dataclass
+class PeerState:
+    """One peer's state file."""
+
+    status: Status
+    task: str = ""
+    updated_at: str = field(default_factory=now)
+    declared_at: str = field(default_factory=now)
+    woken_at: str = field(default_factory=now)
+    escalated: bool = False
+    reply_owed: bool = False
+
+    @classmethod
+    def start(cls) -> PeerState:
+        """The state a peer starts in; declared and woken at the same instant."""
+        stamp = now()
+        return cls(Status(StatusType.WORKING, "starting"), updated_at=stamp, declared_at=stamp, woken_at=stamp)
+
+    @classmethod
+    def from_json(cls, text: str) -> PeerState:
+        """Parse a state file.
+
+        Raises:
+            ValueError: on an unknown status type or malformed JSON.
+        """
+        data = json.loads(text)
+        status = data.pop("status")
+        return cls(Status(StatusType(status["type"]), status["description"]), **data)
+
+    def to_json(self) -> str:
+        """Serialise for the state file."""
+        return json.dumps(asdict(self), indent=2) + "\n"
+
+    def declare(self, type_: StatusType, description: str, task: str | None) -> None:
+        """Apply a `peer state set`: re-arm escalation only when a blocked/done state actually changed."""
+        changed = (type_, description) != (self.status.type, self.status.description)
+        if type_.needs_escalation and changed:
+            self.escalated = False
+        self.status = Status(type_, description)
+        if task is not None:
+            self.task = task
+        self.declared_at = self.updated_at = now()
+
+    @property
+    def redeclare_owed(self) -> bool:
+        """True when the peer was woken after its last declaration."""
+        return self.declared_at < self.woken_at
+
+
+@dataclass(frozen=True)
+class StateFile:
+    """A peer's file: its path names both the orchestrator and the peer."""
+
+    path: Path
+
+    @property
+    def orchestrator_id(self) -> str:
+        """The orchestrator's session ID (the folder name)."""
+        return self.path.parent.name
+
+    @property
+    def peer_id(self) -> str:
+        """The peer's session ID (the file stem)."""
+        return self.path.stem
+
+    def read(self) -> PeerState:
+        """Load the state."""
+        return PeerState.from_json(self.path.read_text())
+
+    def write(self, state: PeerState) -> None:
+        """Write atomically: a temporary file in the same folder, then rename."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".tmp-")
+        with os.fdopen(fd, "w") as f:
+            f.write(state.to_json())
+        os.replace(tmp, self.path)
+
+
+class StateStore:
+    """Finds and manages state files under one root."""
+
+    def __init__(self, root: Path = ROOT) -> None:
+        self.root = root
+
+    def own(self, session_id: str) -> StateFile | None:
+        """The file of a peer session, or None when it has no orchestrator."""
+        if not session_id:
+            return None
+        found = next(self.root.glob(f"*/{session_id}.json"), None)
+        return StateFile(found) if found else None
+
+    def peers_of(self, orchestrator_id: str) -> list[StateFile]:
+        """The files of an orchestrator's peers."""
+        if not orchestrator_id:
+            return []
+        return [StateFile(p) for p in sorted((self.root / orchestrator_id).glob("*.json"))]
+
+    def init(self, orchestrator_id: str, peer_id: str) -> StateFile:
+        """Create a peer's file in its starting state."""
+        file = StateFile(self.root / orchestrator_id / f"{peer_id}.json")
+        file.write(PeerState.start())
+        return file
+
+    def clear(self, peer_id: str) -> StateFile:
+        """Delete a peer's file (by full ID or unique prefix), and its folder once empty.
+
+        Raises:
+            LookupError: when no file or more than one file matches.
+        """
+        matches = list(self.root.glob(f"*/{peer_id}*.json"))
+        if len(matches) != 1:
+            raise LookupError(f"{len(matches)} state files match {peer_id!r}")
+        file = StateFile(matches[0])
+        file.path.unlink()
+        try:
+            file.path.parent.rmdir()
+        except OSError:
+            pass  # other peers remain
+        return file
+
+
+class Cli:
+    """The `peer-state` command line."""
+
+    def __init__(self, store: StateStore | None = None) -> None:
+        self.store = store or StateStore()
+
+    def parser(self) -> argparse.ArgumentParser:
+        """Build the argument parser."""
+        p = argparse.ArgumentParser(prog="peer-state", description=__doc__.splitlines()[0])
+        sub = p.add_subparsers(dest="command", required=True)
+        s = sub.add_parser("set", help="declare this session's state")
+        s.add_argument("type", type=StatusType, choices=list(StatusType))
+        s.add_argument("description")
+        s.add_argument("--task")
+        sub.add_parser("clear", help="delete a peer's state file").add_argument("peer_id")
+        i = sub.add_parser("init", help="create a peer's state file (used by peer)")
+        i.add_argument("orchestrator_id")
+        i.add_argument("peer_id")
+        return p
+
+    def run(self, argv: list[str]) -> int:
+        """Run a command; returns the exit code."""
+        args = self.parser().parse_args(argv)
+        match args.command:
+            case "set":
+                return self.set(args.type, args.description, args.task)
+            case "clear":
+                try:
+                    print(f"cleared {self.store.clear(args.peer_id).path}")
+                except LookupError as e:
+                    print(f"peer-state: {e}", file=sys.stderr)
+                    return 1
+            case "init":
+                print(self.store.init(args.orchestrator_id, args.peer_id).path)
+        return 0
+
+    def set(self, type_: StatusType, description: str, task: str | None) -> int:
+        """Declare the calling session's state."""
+        file = self.store.own(os.environ.get(OWN_ID_VAR, ""))
+        if file is None:
+            print("peer-state: no orchestrator for this session; state not recorded", file=sys.stderr)
+            return 0
+        state = file.read()
+        state.declare(type_, description, task)
+        file.write(state)
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(Cli().run(sys.argv[1:]))

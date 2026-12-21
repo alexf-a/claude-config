@@ -11,3 +11,5 @@
 !/bin/
 /bin/*
 !/bin/peer
+!/bin/peer-state
+!/bin/test_peer_state.py
