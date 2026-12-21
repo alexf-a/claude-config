@@ -133,6 +133,7 @@ def test_session_start_exports_own_id(store, tmp_path, monkeypatch):
 
 
 def test_stop_rules(store, peer):
+    wake(store)  # the briefing's prompt hook can fire after init
     assert "working" in stop(store)
     assert stop(store, stop_hook_active=True) is None  # loop guard: the same refusal again
     assert "working" in stop(store)  # a fresh turn refuses again

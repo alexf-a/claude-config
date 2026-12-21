@@ -391,10 +391,10 @@ class StopGuard(Hook):
 
     def reason(self, state: PeerState, file: StateFile) -> str | None:
         """Why this peer may not stop now, or None."""
-        if state.redeclare_owed:
-            return f"You were woken after your last `peer state`. Re-declare your state for this turn: {DECLARE}"
         if state.status.type is StatusType.WORKING:
             return f"Your state says working. Declare why you are stopping: {DECLARE}"
+        if state.redeclare_owed:
+            return f"You were woken after your last `peer state`. Re-declare your state for this turn: {DECLARE}"
         if state.status.type.needs_escalation and not state.escalated:
             return (
                 f"You are {state.status.type}. Message your orchestrator {self.orchestrator_label(file)} once "
