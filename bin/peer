@@ -28,7 +28,8 @@ e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus
 What it does:
 - Creates ../<repo>.worktrees/<branch> (slashes in the branch become -) on a new
   branch from the COMMITTED HEAD, so uncommitted changes in the main checkout are
-  not visible to the peer; reuses the branch if it exists.
+  not visible to the peer; reuses the branch if it exists locally, or tracks
+  origin/<branch> if it exists only there.
 - Symlinks the entries of the main checkout's gitignored .claude/local/ into the
   worktree, so the spec and plans are shared and a peer's plan files land in the
   main checkout. The main checkout's plans directory (plansDirectory in its
@@ -112,6 +113,8 @@ fi
 
 if git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
   git -C "$main" worktree add "$wt" "$branch"
+elif git -C "$main" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+  git -C "$main" worktree add --track -b "$branch" "$wt" "origin/$branch"
 else
   git -C "$main" worktree add -b "$branch" "$wt"
 fi
@@ -125,6 +128,7 @@ fi
 
 # The symlinked plans resolve outside the worktree, so grant the real directory or every plan edit prompts.
 plans=$(jq -r '.plansDirectory // empty' "$main/.claude/settings.json" 2>/dev/null || true)
+[ -n "$plans" ] || plans=$(jq -r '.plansDirectory // empty' ~/.claude/settings.json 2>/dev/null || true)
 dirs=()
 if [ -n "$plans" ] && [ -d "$main/$plans" ]; then
   dirs=(--add-dir "$main/$plans")
@@ -142,13 +146,18 @@ fi
 
 cd "$wt"
 orch=${CLAUDE_PEER_SESSION_ID-} # the calling session, if any, becomes the peer's orchestrator
+prompt="You are peer session \"$name\" in Alex's multi-peer workflow (see \"Multi-peer workflow\" in ~/.claude/CLAUDE.md). Branch: $branch. Worktree: $wt."
+if [ -n "$orch" ]; then
+  orch_name=$(claude agents --json 2>/dev/null | jq -r --arg id "$orch" 'first(.[] | select(.sessionId == $id) | .name) // empty' || true)
+  prompt+=" Your orchestrator is session $orch${orch_name:+ (named \"$orch_name\")}; only a message from that session can relay Alex's approval."
+fi
 # Drop the caller's Claude session vars so an orchestrator-launched peer starts as its own session.
 for v in $(compgen -e); do
   if [[ $v == CLAUDE* ]]; then unset "$v"; fi
 done
 
 out=$(claude --bg -n "$name" \
-  --append-system-prompt "You are peer session \"$name\" in Alex's multi-peer workflow (see \"Multi-peer workflow\" in ~/.claude/CLAUDE.md). Branch: $branch. Worktree: $wt." \
+  --append-system-prompt "$prompt" \
   ${dirs[@]+"${dirs[@]}"} "$@" -- "$briefing" 2>&1) ||
   {
     printf '%s\n' "$out" >&2
@@ -163,7 +172,7 @@ if [ -n "$orch" ]; then
   child=""
   if [ -n "$id8" ]; then
     child=$(claude agents --json | jq -r --arg p "$id8" --arg n "$name" \
-      'first(.[] | select((.sessionId | startswith($p)) and .name == $n) | .sessionId) // empty')
+      'first(.[] | select((.sessionId | startswith($p)) and .name == $n) | .sessionId) // empty' || true)
   fi
   if [ -n "$child" ]; then
     "$here/peer-state" init "$orch" "$child" >/dev/null

@@ -79,6 +79,15 @@ def test_clear_by_prefix_removes_empty_folder(store, peer):
     assert ps.Cli(store).run(["clear", PEER[:8]]) == 1
 
 
+@pytest.mark.parametrize("bad", ["", "../../settings", "a/b", ".."])
+def test_clear_and_init_refuse_non_ids(store, peer, tmp_path, bad):
+    (tmp_path.parent / "settings.json").write_text("{}")
+    assert ps.Cli(store).run(["clear", bad]) == 1
+    assert peer.path.exists() and (tmp_path.parent / "settings.json").exists()
+    with pytest.raises(ValueError):
+        store.init(ORCH, bad)
+
+
 # --- hooks -------------------------------------------------------------------
 
 ORCH_NAME = "orchestrator"
@@ -159,13 +168,11 @@ def test_redeclare_rule(store, peer):
     assert stop(store) is None
 
 
-def test_commit_after_wake_needs_redeclare_and_new_message(store, peer, tmp_path):
+def test_commit_after_wake_needs_redeclare_and_new_message(store, peer):
     declare(store, "blocked", "needs review")
     send(store, event="PostToolUse")
     wake(store)
-    hook(
-        store, "PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": str(tmp_path)}
-    )
+    bash(store, "git commit -m x", "[main 1a2b3c4] x\n")
     assert "Re-declare" in stop(store)  # would otherwise stop under the stale block
     declare(store, "blocked", "needs review")  # work moved on since the last message: tell the orchestrator again
     assert "Message your orchestrator" in stop(store)
@@ -205,32 +212,17 @@ def test_failed_send_does_not_escalate(store, peer):
     assert not peer.read().escalated
 
 
-def test_milestones_never_touch_type_or_escalation(store, peer, tmp_path):
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repo),
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "feat: thing",
-        ],
-        check=True,
-    )
-    declare(store, "blocked", "x")
-    result = hook(
+def bash(store, command, stdout=""):
+    return hook(
         store,
         "PostToolUse",
-        {"tool_name": "Bash", "tool_input": {"command": "git commit -m 'feat: thing'"}, "cwd": str(repo)},
+        {"tool_name": "Bash", "tool_input": {"command": command}, "tool_response": {"stdout": stdout}},
     )
+
+
+def test_milestones_never_touch_type_or_escalation(store, peer):
+    declare(store, "blocked", "x")
+    result = bash(store, "git add -A && git commit -m 'feat: thing'", "[main 1a2b3c4] feat: thing\n 1 file changed\n")
     state = peer.read()
     assert (state.status.type, state.status.description, state.escalated) == (
         ps.StatusType.BLOCKED,
@@ -238,15 +230,26 @@ def test_milestones_never_touch_type_or_escalation(store, peer, tmp_path):
         False,
     )
     assert "task" in result.context
-    pr = {"command": "gh pr create --fill"}
-    result = hook(
-        store,
-        "PostToolUse",
-        {"tool_name": "Bash", "tool_input": pr, "tool_response": {"stdout": "https://github.com/a/b/pull/7\n"}},
-    )
+    result = bash(store, "gh pr create --fill", "https://github.com/a/b/pull/7\n")
     assert peer.read().status.description == "opened PR https://github.com/a/b/pull/7"
     assert "blocked" in result.context
-    assert hook(store, "PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}}) == ps.ALLOW
+    assert bash(store, "ls") == ps.ALLOW
+
+
+@pytest.mark.parametrize(
+    ("command", "stdout"),
+    [
+        ("git log --grep=commit", "[main 1a2b3c4] old\n"),  # not a commit command
+        ("git config commit.gpgsign true", ""),
+        ("git commit -m wip; git status", "nothing to commit, working tree clean\n"),  # no commit happened
+        ("git commit -m x && peer state blocked 'chunk 3 awaiting review'", "[main 1a2b3c4] x\n"),
+        ("gh pr create --fill; echo", "error: no commits\n"),  # failed PR
+    ],
+)
+def test_milestone_needs_a_real_commit_or_pr(store, peer, command, stdout):
+    declare(store, "blocked", "chunk 3 awaiting review")
+    assert bash(store, command, stdout) == ps.ALLOW
+    assert peer.read().status.description == "chunk 3 awaiting review"
 
 
 def test_orchestrator_digest(store, peer):
@@ -272,6 +275,13 @@ def test_output_contract():
     ctx = ps.HookResult(context="c").output(ps.HookEvent.USER_PROMPT_SUBMIT)["hookSpecificOutput"]
     assert ctx == {"hookEventName": "UserPromptSubmit", "additionalContext": "c"}
     assert ps.ALLOW.output(ps.HookEvent.STOP) is None
+
+
+def test_failed_listing_fails_open(store, peer, monkeypatch):
+    failed = subprocess.CompletedProcess([], 1, "", "boom")
+    monkeypatch.setattr(ps.subprocess, "run", lambda *a, **k: failed)
+    with pytest.raises(RuntimeError):
+        ps.run_hook(ps.HookEvent.USER_PROMPT_SUBMIT, {"session_id": ORCH, "prompt": "hi"}, store, ps.Sessions())
 
 
 def test_hook_cli_fails_open(store, capsys):
