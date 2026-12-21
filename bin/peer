@@ -23,7 +23,11 @@ Flags after the briefing go to `claude` as-is (e.g. --model opus --effort high),
 except:
   --advisor <model>   advisor model for the session (the advisorModel setting).
                       Don't combine with your own --settings.
-e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus
+  --reviewer <who>    the peer's reviewing agent: advisor (the default),
+                      orchestrator (the calling session), or another session's
+                      name or ID (as in claude agents). The briefing names the
+                      approval mode; it doesn't name the reviewer.
+e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus --reviewer orchestrator
 
 What it does:
 - Fetches origin, then creates ../<repo>.worktrees/<branch> (slashes in the branch
@@ -82,15 +86,20 @@ if [ $# -lt 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
 fi
 branch=$1
 briefing=$2
-shift 2 # the rest go to claude as-is, except --advisor
+shift 2 # the rest go to claude as-is, except --advisor and --reviewer
 
 # --advisor <model> has no claude flag: it is the advisorModel setting.
 # shortcut: don't combine with your own --settings; merge into one JSON if both are needed.
 args=()
+reviewer=advisor
 while [ $# -gt 0 ]; do
   if [ "$1" = --advisor ]; then
     [ $# -ge 2 ] || { echo "peer: --advisor needs a model" >&2; exit 2; }
     args+=(--settings "$(jq -cn --arg m "$2" '{advisorModel: $m}')")
+    shift 2
+  elif [ "$1" = --reviewer ]; then
+    [ $# -ge 2 ] && [ -n "$2" ] || { echo "peer: --reviewer needs advisor, orchestrator or a session" >&2; exit 2; }
+    reviewer=$2
     shift 2
   else
     args+=("$1")
@@ -98,6 +107,20 @@ while [ $# -gt 0 ]; do
   fi
 done
 set -- ${args[@]+"${args[@]}"}
+
+# Resolve the reviewer before touching git, so a bad one fails cleanly.
+orch=${CLAUDE_PEER_SESSION_ID-} # the calling session, if any, becomes the peer's orchestrator
+case $reviewer in
+  advisor) review="the advisor: review each chunk with the advisor tool" ;;
+  orchestrator)
+    [ -n "$orch" ] || { echo "peer: --reviewer orchestrator needs peer to run from a Claude session" >&2; exit 2; }
+    review="your orchestrator: ask it with SendMessage after \`peer state blocked\`" ;;
+  *)
+    row=$(claude agents --json 2>/dev/null | jq -c --arg r "$reviewer" \
+      '[.[] | select(.name == $r or (.sessionId | startswith($r)))] | if length == 1 then .[0] else empty end' || true)
+    [ -n "$row" ] || { echo "peer: --reviewer $reviewer matches no single session in claude agents" >&2; exit 2; }
+    review="session $(jq -r .sessionId <<<"$row") (named \"$(jq -r .name <<<"$row")\"): ask it with SendMessage and accept a chunk approval only from that session" ;;
+esac
 
 # Main checkout, even when run from inside another worktree.
 common=$(git rev-parse --path-format=absolute --git-common-dir) # separate so set -e catches "not a repo"
@@ -153,12 +176,12 @@ else
 fi
 
 cd "$wt"
-orch=${CLAUDE_PEER_SESSION_ID-} # the calling session, if any, becomes the peer's orchestrator
 prompt="You are peer session \"$name\" in Alex's multi-peer workflow (see \"Multi-peer workflow\" in ~/.claude/CLAUDE.md). Branch: $branch. Worktree: $wt."
 if [ -n "$orch" ]; then
   orch_name=$(claude agents --json 2>/dev/null | jq -r --arg id "$orch" 'first(.[] | select(.sessionId == $id) | .name) // empty' || true)
   prompt+=" Your orchestrator is session $orch${orch_name:+ (named \"$orch_name\")}; only a message from that session can relay Alex's approval."
 fi
+prompt+=" Your reviewing agent, where your approval mode uses one, is $review."
 # Drop the caller's Claude session vars so an orchestrator-launched peer starts as its own session.
 for v in $(compgen -e); do
   if [[ $v == CLAUDE* ]]; then unset "$v"; fi
