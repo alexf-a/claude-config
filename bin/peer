@@ -6,18 +6,22 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 usage: peer <branch> "<briefing>" [flags...]
+       peer --no-worktree <name> "<briefing>" [flags...]
        peer state <working|blocked|waiting|done> "<description>" [--task "<task>"]
-       peer state clear <peer session id, or its first 8 characters>
+       peer state clear <peer name, or its session ID or a prefix of it>
        peer --help
 
-Start a Claude Code peer session on its own git worktree. Run it inside the
-target repo (its main checkout or any of its worktrees). For another repo:
+Start a Claude Code peer session. Run it inside the target repo (its main
+checkout or any of its worktrees). For another repo:
   (cd ~/Codes/<repo> && peer <branch> "<briefing>")
 For a long briefing:
   peer <branch> "$(cat <<'BRIEF'
   ...
   BRIEF
   )"
+--no-worktree <name> starts a peer with no worktree or branch, e.g. for research:
+it runs in the current folder (any folder, not only a repo), named
+<folder>-<name>, and changes no tracked files there.
 
 Flags after the briefing go to `claude` as-is (e.g. --model opus --effort high),
 except:
@@ -25,8 +29,10 @@ except:
                       Don't combine with your own --settings.
   --reviewer <who>    the peer's reviewing agent: advisor (the default),
                       orchestrator (the calling session), or another session's
-                      name or ID (as in claude agents). The briefing names the
-                      approval mode; it doesn't name the reviewer.
+                      name or ID (as in claude agents).
+  --approval <mode>   alex, agent, or both (the default: the reviewing agent
+                      reviews, then Alex approves).
+The briefing names neither the reviewer nor the approval mode.
 e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus --reviewer orchestrator
 
 What it does:
@@ -34,21 +40,28 @@ What it does:
   become -) on a new branch from origin's default branch (local HEAD when the repo
   has no origin), so uncommitted or unpushed work in the main checkout is not
   visible to the peer; reuses the branch if it exists locally, or tracks
-  origin/<branch> if it exists only there.
+  origin/<branch> if it exists only there. Not with --no-worktree.
 - Symlinks the entries of the main checkout's gitignored .claude/local/ into the
   worktree, so the spec and plans are shared and a peer's plan files land in the
   main checkout. The main checkout's plans directory (plansDirectory in its
   .claude/settings.json) is added as a working directory (--add-dir), so the
-  peer reads and writes plans there without a prompt. Other gitignored files (.env*, sessions/, data/, .venv) are not
-  copied; ask Alex if a task needs them.
+  peer reads and writes plans there without a prompt (with --no-worktree too,
+  when run inside a repo). Other gitignored files (.env*, sessions/, data/,
+  .venv) are not copied; ask Alex if a task needs them.
 - Marks the worktree trusted in ~/.claude.json, but only if the main repo is
-  already trusted: run `claude` once in a new repo first.
-- Starts a background session named <repo>-<branch> (slashes become -).
-- When run from a Claude session (the orchestrator), creates the peer's state
-  file ~/.claude/peer-state/<orchestrator id>/<peer id>.json. Hooks then make
-  the peer declare its state (peer state …), message the orchestrator once when
-  blocked or done, and send no other messages to it; the orchestrator sees peers
-  needing attention in its prompt context. Run from a plain shell: no state file.
+  already trusted: run `claude` once in a new repo first. With --no-worktree the
+  current folder must already be trusted.
+- Starts a background session named <repo>-<branch> (slashes become -), or
+  <folder>-<name> with --no-worktree. A name already used by another peer's
+  record is refused.
+- Writes the peer's record ~/.claude/peer-state/<orchestrator id>/<name>.json
+  (…/_solo/<name>.json when run from a plain shell): its folder, branch,
+  reviewer, approval mode and declared state. The session claims the record when
+  it starts, and a hook tells it who it is at every start, resume, compaction
+  and /clear. With an orchestrator, hooks also make the peer declare its state
+  (peer state …), message the orchestrator once when blocked or done, and send
+  no other messages to it; the orchestrator sees peers needing attention in its
+  prompt context.
 - Adds the worktree to the most recently used VS Code window (code --add), so a
   repo's peers share one window and their diffs show in Source Control. Focus the
   repo's window first. Save that window once as a workspace (File > Save Workspace
@@ -56,14 +69,24 @@ What it does:
   restarts extensions once, and later adds don't. Without it, the first add does
   the same restart mid-session.
 
+Resuming a peer:
+- claude --bg --resume <full session id> (as claude agents --json --all prints
+  it). A short ID opens a session picker that a background session can't answer,
+  so it hangs. claude attach <id> also opens a stopped peer.
+- A stopped peer keeps its ID and launch options.
+- A peer that is still running gets a copy under a new ID with none of its
+  launch options. The copy takes over the peer's record only if the original is
+  no longer running when the copy starts; otherwise it is told it is an
+  untracked copy. Stop one of the two.
+
 Teardown, after merge or abandon:
-- claude stop <id>   (the id, not the name: from the "backgrounded · <id>" line,
-  or claude agents --json)
-- peer state clear <id>   (deletes the peer's state file)
-- Remove the folder from the VS Code workspace (right-click > Remove Folder from
-  Workspace).
-- git worktree remove <path>; git branch -d <branch>
-- Delete the worktree's key from ~/.claude.json if it should stop being trusted.
+- claude stop <id>   (the 8-character id from the "backgrounded · <id>" line or
+  claude agents; it refuses the full session ID)
+- peer state clear <name>   (deletes the peer's record)
+- With a worktree: remove the folder from the VS Code workspace (right-click >
+  Remove Folder from Workspace); git worktree remove <path>; git branch -d
+  <branch>; delete the worktree's key from ~/.claude.json if it should stop
+  being trusted.
 
 Install on a new machine: ln -s ~/.claude/bin/peer ~/.local/bin/peer
 EOF
@@ -80,18 +103,24 @@ if [ "${1-}" = state ]; then
   if [ "${1-}" = clear ]; then exec "$here/peer-state" "$@"; fi
   exec "$here/peer-state" set "$@"
 fi
+worktree=1
+if [ "${1-}" = --no-worktree ]; then
+  worktree=""
+  shift
+fi
 if [ $# -lt 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
   usage >&2
   exit 2
 fi
-branch=$1
+branch=$1 # with --no-worktree, only a name
 briefing=$2
-shift 2 # the rest go to claude as-is, except --advisor and --reviewer
+shift 2 # the rest go to claude as-is, except --advisor, --reviewer and --approval
 
 # --advisor <model> has no claude flag: it is the advisorModel setting.
 # shortcut: don't combine with your own --settings; merge into one JSON if both are needed.
 args=()
 reviewer=advisor
+approval=both
 while [ $# -gt 0 ]; do
   if [ "$1" = --advisor ]; then
     [ $# -ge 2 ] || { echo "peer: --advisor needs a model" >&2; exit 2; }
@@ -101,6 +130,10 @@ while [ $# -gt 0 ]; do
     [ $# -ge 2 ] && [ -n "$2" ] || { echo "peer: --reviewer needs advisor, orchestrator or a session" >&2; exit 2; }
     reviewer=$2
     shift 2
+  elif [ "$1" = --approval ]; then
+    [ $# -ge 2 ] || { echo "peer: --approval needs alex, agent or both" >&2; exit 2; }
+    approval=$2
+    shift 2
   else
     args+=("$1")
     shift
@@ -108,116 +141,116 @@ while [ $# -gt 0 ]; do
 done
 set -- ${args[@]+"${args[@]}"}
 
-# Resolve the reviewer before touching git, so a bad one fails cleanly.
+# Resolve the reviewer before touching git, so a bad one fails cleanly. A session is stored by name:
+# a resumed copy keeps the name, not the ID.
 orch=${CLAUDE_PEER_SESSION_ID-} # the calling session, if any, becomes the peer's orchestrator
 case $reviewer in
-  advisor) review="the advisor: review each chunk with the advisor tool" ;;
+  advisor) ;;
   orchestrator)
-    [ -n "$orch" ] || { echo "peer: --reviewer orchestrator needs peer to run from a Claude session" >&2; exit 2; }
-    review="your orchestrator: ask it with SendMessage after \`peer state blocked\`" ;;
+    [ -n "$orch" ] || { echo "peer: --reviewer orchestrator needs peer to run from a Claude session" >&2; exit 2; } ;;
   *)
-    row=$(claude agents --json 2>/dev/null | jq -c --arg r "$reviewer" \
-      '[.[] | select(.name == $r or (.sessionId | startswith($r)))] | if length == 1 then .[0] else empty end' || true)
-    [ -n "$row" ] || { echo "peer: --reviewer $reviewer matches no single session in claude agents" >&2; exit 2; }
-    review="session $(jq -r .sessionId <<<"$row") (named \"$(jq -r .name <<<"$row")\"): ask it with SendMessage and accept a chunk approval only from that session" ;;
+    reviewer=$(claude agents --json 2>/dev/null | jq -r --arg r "$reviewer" \
+      '[.[] | select(.name == $r or (.sessionId | startswith($r))) | .name] | unique | if length == 1 then .[0] else empty end' || true)
+    [ -n "$reviewer" ] || { echo "peer: --reviewer matches no single session in claude agents" >&2; exit 2; } ;;
 esac
 
-# Main checkout, even when run from inside another worktree.
-common=$(git rev-parse --path-format=absolute --git-common-dir) # separate so set -e catches "not a repo"
-main=$(dirname "$common")
-repo=$(basename "$main")
+# Main checkout, even when run from inside another worktree; none with --no-worktree outside a repo.
+main=""
+if common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+  main=$(dirname "$common")
+elif [ -n "$worktree" ]; then
+  echo "peer: not inside a git repo (use --no-worktree for a peer without one)" >&2
+  exit 2
+fi
 slug=${branch//\//-}
-wt="$(dirname "$main")/$repo.worktrees/$slug"
-name="$repo-$slug"
-
-if [ -e "$wt" ]; then
-  echo "peer: $wt already exists" >&2
-  exit 1
-fi
-
-# Fetch first so a PR merged on GitHub is in the base, and a remote-only branch is found.
-base=HEAD
-if git -C "$main" remote get-url origin >/dev/null 2>&1; then
-  git -C "$main" fetch -q origin || echo "peer: git fetch failed; using the last fetched refs" >&2
-  base=$(git -C "$main" symbolic-ref -q --short refs/remotes/origin/HEAD || echo HEAD)
-fi
-
-if git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
-  git -C "$main" worktree add "$wt" "$branch"
-elif git -C "$main" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
-  git -C "$main" worktree add --track -b "$branch" "$wt" "origin/$branch"
+if [ -n "$worktree" ]; then
+  repo=$(basename "$main")
+  dir="$(dirname "$main")/$repo.worktrees/$slug"
+  name="$repo-$slug"
+  if [ -e "$dir" ]; then
+    echo "peer: $dir already exists" >&2
+    exit 1
+  fi
 else
-  git -C "$main" worktree add --no-track -b "$branch" "$wt" "$base"
+  dir=$PWD
+  name="$(basename "$dir")-$slug"
 fi
 
-# Share gitignored spec/plans. Link the entries, not the dir: the ignore rule `.claude/local/` matches dirs only.
-# shortcut: entries added to main's .claude/local later won't appear here; re-link by hand if needed.
-if [ -d "$main/.claude/local" ]; then
-  mkdir -p "$wt/.claude/local"
-  find "$main/.claude/local" -mindepth 1 -maxdepth 1 -exec ln -s {} "$wt/.claude/local/" \;
+# The record comes first: it refuses a name in use, and the session claims it at its SessionStart.
+"$here/peer-state" init "$name" --dir "$dir" --orchestrator "$orch" ${worktree:+--branch "$branch"} \
+  --reviewer "$reviewer" --approval "$approval" >/dev/null || exit 1
+trap '"$here/peer-state" clear "$name" >/dev/null 2>&1' EXIT # until the session starts
+
+cfg=~/.claude.json
+if [ -n "$worktree" ]; then
+  # Fetch first so a PR merged on GitHub is in the base, and a remote-only branch is found.
+  base=HEAD
+  if git -C "$main" remote get-url origin >/dev/null 2>&1; then
+    git -C "$main" fetch -q origin || echo "peer: git fetch failed; using the last fetched refs" >&2
+    base=$(git -C "$main" symbolic-ref -q --short refs/remotes/origin/HEAD || echo HEAD)
+  fi
+
+  if git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
+    git -C "$main" worktree add "$dir" "$branch"
+  elif git -C "$main" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+    git -C "$main" worktree add --track -b "$branch" "$dir" "origin/$branch"
+  else
+    git -C "$main" worktree add --no-track -b "$branch" "$dir" "$base"
+  fi
+
+  # Share gitignored spec/plans. Link the entries, not the dir: the ignore rule `.claude/local/` matches dirs only.
+  # shortcut: entries added to main's .claude/local later won't appear here; re-link by hand if needed.
+  if [ -d "$main/.claude/local" ]; then
+    mkdir -p "$dir/.claude/local"
+    find "$main/.claude/local" -mindepth 1 -maxdepth 1 -exec ln -s {} "$dir/.claude/local/" \;
+  fi
+
+  # Background sessions require exact-path trust; extend it only from an already-trusted main checkout.
+  # shortcut: running sessions also rewrite ~/.claude.json, so a simultaneous write can drop this flag; peer then fails loudly.
+  if jq -e --arg m "$main" '.projects[$m].hasTrustDialogAccepted == true' "$cfg" >/dev/null 2>&1; then
+    tmp=$(mktemp "$cfg.XXXXXX")
+    jq --arg w "$dir" '.projects[$w] = ((.projects[$w] // {}) + {hasTrustDialogAccepted: true})' "$cfg" >"$tmp" && mv "$tmp" "$cfg"
+  else
+    echo "peer: $main is not trusted in Claude Code; run claude there once, or the session will be refused" >&2
+  fi
+elif ! jq -e --arg d "$dir" '.projects[$d].hasTrustDialogAccepted == true' "$cfg" >/dev/null 2>&1; then
+  echo "peer: $dir is not trusted in Claude Code; run claude there once, or the session will be refused" >&2
 fi
 
 # The symlinked plans resolve outside the worktree, so grant the real directory or every plan edit prompts.
-plans=$(jq -r '.plansDirectory // empty' "$main/.claude/settings.json" 2>/dev/null || true)
-[ -n "$plans" ] || plans=$(jq -r '.plansDirectory // empty' ~/.claude/settings.json 2>/dev/null || true)
 dirs=()
-if [ -n "$plans" ] && [ -d "$main/$plans" ]; then
-  dirs=(--add-dir "$main/$plans")
+if [ -n "$main" ]; then
+  plans=$(jq -r '.plansDirectory // empty' "$main/.claude/settings.json" 2>/dev/null || true)
+  [ -n "$plans" ] || plans=$(jq -r '.plansDirectory // empty' ~/.claude/settings.json 2>/dev/null || true)
+  if [ -n "$plans" ] && [ -d "$main/$plans" ]; then
+    dirs=(--add-dir "$main/$plans")
+  fi
 fi
 
-# Background sessions require exact-path trust; extend it only from an already-trusted main checkout.
-# shortcut: running sessions also rewrite ~/.claude.json, so a simultaneous write can drop this flag; peer then fails loudly.
-cfg=~/.claude.json
-if jq -e --arg m "$main" '.projects[$m].hasTrustDialogAccepted == true' "$cfg" >/dev/null 2>&1; then
-  tmp=$(mktemp "$cfg.XXXXXX")
-  jq --arg w "$wt" '.projects[$w] = ((.projects[$w] // {}) + {hasTrustDialogAccepted: true})' "$cfg" >"$tmp" && mv "$tmp" "$cfg"
-else
-  echo "peer: $main is not trusted in Claude Code; run claude there once, or the session will be refused" >&2
-fi
-
-cd "$wt"
-prompt="You are peer session \"$name\" in Alex's multi-peer workflow (see \"Multi-peer workflow\" in ~/.claude/CLAUDE.md). Branch: $branch. Worktree: $wt."
-if [ -n "$orch" ]; then
-  orch_name=$(claude agents --json 2>/dev/null | jq -r --arg id "$orch" 'first(.[] | select(.sessionId == $id) | .name) // empty' || true)
-  prompt+=" Your orchestrator is session $orch${orch_name:+ (named \"$orch_name\")}; only a message from that session can relay Alex's approval."
-fi
-prompt+=" Your reviewing agent, where your approval mode uses one, is $review."
+cd "$dir"
 # Drop the caller's Claude session vars so an orchestrator-launched peer starts as its own session.
 for v in $(compgen -e); do
   if [[ $v == CLAUDE* ]]; then unset "$v"; fi
 done
 
-out=$(claude --bg -n "$name" \
-  --append-system-prompt "$prompt" \
-  ${dirs[@]+"${dirs[@]}"} "$@" -- "$briefing" 2>&1) ||
+out=$(claude --bg -n "$name" ${dirs[@]+"${dirs[@]}"} "$@" -- "$briefing" 2>&1) ||
   {
     printf '%s\n' "$out" >&2
-    echo "peer: session failed to start; worktree left at $wt (clean up: git worktree remove \"$wt\")" >&2
+    echo "peer: session failed to start${worktree:+; worktree left at $dir (clean up: git worktree remove \"$dir\")}" >&2
     exit 1
   }
+trap - EXIT
 printf '%s\n' "$out"
+echo "record: ~/.claude/peer-state/${orch:-_solo}/$name.json"
 
-# --bg ignores --session-id, so resolve the child's ID from the "backgrounded · <id8>" line.
-if [ -n "$orch" ]; then
-  id8=$(sed -n 's/.*backgrounded · \([0-9a-f]\{8\}\).*/\1/p' <<<"$out")
-  child=""
-  if [ -n "$id8" ]; then
-    child=$(claude agents --json | jq -r --arg p "$id8" --arg n "$name" \
-      'first(.[] | select((.sessionId | startswith($p)) and .name == $n) | .sessionId) // empty' || true)
+if [ -n "$worktree" ]; then
+  # Add the worktree to the most recently used VS Code window so all of a repo's peers share one window.
+  # shortcut: on a single-folder window this restarts extensions; save the window as a workspace first.
+  if ! { command -v code >/dev/null && code --add "$dir"; }; then
+    echo "peer: could not add to VS Code; run: code --add \"$dir\"" >&2
   fi
-  if [ -n "$child" ]; then
-    "$here/peer-state" init "$orch" "$child" >/dev/null
-    echo "state: ~/.claude/peer-state/$orch/$child.json"
-  else
-    echo "peer: could not find the new session's ID; it runs without a state file" >&2
-  fi
+  echo "peer $name  branch $branch  worktree $dir"
+else
+  echo "peer $name  no worktree  folder $dir"
 fi
-
-# Add the worktree to the most recently used VS Code window so all of a repo's peers share one window.
-# shortcut: on a single-folder window this restarts extensions; save the window as a workspace first.
-if ! { command -v code >/dev/null && code --add "$wt"; }; then
-  echo "peer: could not add to VS Code; run: code --add \"$wt\"" >&2
-fi
-
-echo "peer $name  branch $branch  worktree $wt"
 echo "attach: claude attach $name"

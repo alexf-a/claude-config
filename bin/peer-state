@@ -2,15 +2,18 @@
 # /// script
 # requires-python = ">=3.15"
 # ///
-"""peer-state: per-peer workflow state files for the multi-peer workflow.
+"""peer-state: per-peer records for the multi-peer workflow.
 
-A peer's file lives at ~/.claude/peer-state/<orchestrator_id>/<peer_id>.json; the
-folder is the index. See "Multi-peer workflow" in ~/.claude/CLAUDE.md.
+A peer's record lives at ~/.claude/peer-state/<orchestrator_id or _solo>/<peer name>.json;
+the folder is the index. It holds the peer's identity (folder, branch, reviewer, approval
+mode), the session ID that currently is the peer, and its declared state. Keyed by name,
+it outlives the session ID: a resumed copy or a /clear takes it over at SessionStart.
+See "Multi-peer workflow" in ~/.claude/CLAUDE.md.
 
 Usage:
     peer-state set <working|blocked|waiting|done> "<description>" [--task T]
-    peer-state clear <peer_id or 8-char prefix>
-    peer-state init <orchestrator_id> <peer_id>
+    peer-state clear <peer name, or its session ID or a prefix of it>
+    peer-state init <name> --dir D [--orchestrator ID] [--branch B] [--reviewer R] [--approval M]
     peer-state hook <SessionStart|UserPromptSubmit|Stop|PreToolUse|PostToolUse>  (hook input on stdin)
 """
 
@@ -34,6 +37,8 @@ ROOT = Path.home() / ".claude" / "peer-state"
 OWN_ID_VAR = "CLAUDE_PEER_SESSION_ID"
 STALE_MINUTES = 120  # a working or waiting peer with no state update for this long is shown as stale
 SESSION_ID = re.compile(r"[\w-]+")  # no path separators or dots: IDs become glob patterns and file names
+PEER_NAME = re.compile(r"\w[\w.-]*")  # `peer` builds it from a folder and a branch; no separators or glob characters
+SOLO = "_solo"  # the folder of peers started from a plain shell, with no orchestrator
 
 
 def now() -> str:
@@ -55,6 +60,45 @@ class StatusType(StrEnum):
         return self in (StatusType.BLOCKED, StatusType.DONE)
 
 
+class Reviewer(StrEnum):
+    """The reviewing agents that are not a named session."""
+
+    ADVISOR = "advisor"
+    ORCHESTRATOR = "orchestrator"
+
+
+class ApprovalMode(StrEnum):
+    """Who approves a chunk before it is committed ("How we work" in ~/.claude/CLAUDE.md)."""
+
+    ALEX = "alex"
+    AGENT = "agent"
+    BOTH = "both"
+
+    @property
+    def text(self) -> str:
+        """The mode in the words of CLAUDE.md."""
+        match self:
+            case ApprovalMode.ALEX:
+                return "Alex Approval (Alex approves each chunk)"
+            case ApprovalMode.AGENT:
+                return (
+                    "Agent Approval (your reviewing agent approves each chunk; Alex reviews at the phase or task end)"
+                )
+            case ApprovalMode.BOTH:
+                return "both (your reviewing agent reviews each chunk, then Alex approves it)"
+
+
+@dataclass
+class Identity:
+    """Who a peer is: fixed by `peer` at launch."""
+
+    name: str
+    directory: str
+    branch: str = ""  # empty: no worktree; the peer works in a folder others use too
+    reviewer: str = Reviewer.ADVISOR  # a Reviewer, or the name of a reviewing session
+    approval: ApprovalMode = ApprovalMode.BOTH
+
+
 @dataclass
 class Status:
     """The declared status: a type and a very short description."""
@@ -65,9 +109,11 @@ class Status:
 
 @dataclass
 class PeerState:
-    """One peer's state file."""
+    """One peer's record."""
 
+    peer: Identity
     status: Status
+    session_id: str = ""  # the session that is this peer now; empty until it starts
     task: str = ""
     updated_at: str = field(default_factory=now)
     declared_at: str = field(default_factory=now)
@@ -77,21 +123,22 @@ class PeerState:
     last_refusal: str | None = None  # the Stop hook's last refusal, for its loop guard
 
     @classmethod
-    def start(cls) -> PeerState:
-        """The state a peer starts in; declared and woken at the same instant."""
+    def start(cls, peer: Identity) -> PeerState:
+        """The record a peer starts with; declared and woken at the same instant."""
         stamp = now()
-        return cls(Status(StatusType.WORKING, "starting"), updated_at=stamp, declared_at=stamp, woken_at=stamp)
+        return cls(peer, Status(StatusType.WORKING, "starting"), updated_at=stamp, declared_at=stamp, woken_at=stamp)
 
     @classmethod
     def from_json(cls, text: str) -> PeerState:
-        """Parse a state file.
+        """Parse a record.
 
         Raises:
-            ValueError: on an unknown status type or malformed JSON.
+            ValueError: on an unknown status type, reviewer or approval mode, or malformed JSON.
         """
         data = json.loads(text)
-        status = data.pop("status")
-        return cls(Status(StatusType(status["type"]), status["description"]), **data)
+        status, peer = data.pop("status"), data.pop("peer")
+        peer["approval"] = ApprovalMode(peer["approval"])
+        return cls(Identity(**peer), Status(StatusType(status["type"]), status["description"]), **data)
 
     def to_json(self) -> str:
         """Serialise for the state file."""
@@ -115,18 +162,18 @@ class PeerState:
 
 @dataclass(frozen=True)
 class StateFile:
-    """A peer's file: its path names both the orchestrator and the peer."""
+    """A peer's record: its path names the orchestrator and the peer."""
 
     path: Path
 
     @property
     def orchestrator_id(self) -> str:
-        """The orchestrator's session ID (the folder name)."""
-        return self.path.parent.name
+        """The orchestrator's session ID (the folder name), or empty for a peer started from a shell."""
+        return "" if self.path.parent.name == SOLO else self.path.parent.name
 
     @property
-    def peer_id(self) -> str:
-        """The peer's session ID (the file stem)."""
+    def name(self) -> str:
+        """The peer's name (the file stem)."""
         return self.path.stem
 
     def read(self) -> PeerState:
@@ -148,12 +195,29 @@ class StateStore:
     def __init__(self, root: Path = ROOT) -> None:
         self.root = root
 
+    def all(self) -> list[StateFile]:
+        """Every record."""
+        return [StateFile(p) for p in sorted(self.root.glob("*/*.json"))]
+
     def own(self, session_id: str) -> StateFile | None:
-        """The file of a peer session, or None when it has no orchestrator."""
+        """The record this session currently is, or None."""
         if not session_id:
             return None
-        found = next(self.root.glob(f"*/{session_id}.json"), None)
-        return StateFile(found) if found else None
+        return next((f for f in self.all() if self.session_of(f) == session_id), None)
+
+    def named(self, name: str) -> StateFile | None:
+        """The record of the peer with this name, or None."""
+        if not PEER_NAME.fullmatch(name):
+            return None
+        return next((StateFile(p) for p in self.root.glob(f"*/{name}.json")), None)
+
+    @staticmethod
+    def session_of(file: StateFile) -> str:
+        """The session ID a record names; empty when it is unreadable."""
+        try:
+            return file.read().session_id
+        except (OSError, ValueError, KeyError, TypeError):
+            return ""
 
     def peers_of(self, orchestrator_id: str) -> list[StateFile]:
         """The files of an orchestrator's peers."""
@@ -161,30 +225,34 @@ class StateStore:
             return []
         return [StateFile(p) for p in sorted((self.root / orchestrator_id).glob("*.json"))]
 
-    def init(self, orchestrator_id: str, peer_id: str) -> StateFile:
-        """Create a peer's file in its starting state.
+    def init(self, peer: Identity, orchestrator_id: str = "") -> StateFile:
+        """Create a peer's record before its session starts; the session claims it at SessionStart.
 
         Raises:
-            ValueError: when an ID is not a plain session ID.
+            ValueError: when the name or orchestrator ID is malformed.
+            FileExistsError: when a peer with this name already has a record.
         """
-        if not (SESSION_ID.fullmatch(orchestrator_id) and SESSION_ID.fullmatch(peer_id)):
-            raise ValueError(f"not a session ID: {orchestrator_id!r} or {peer_id!r}")
-        file = StateFile(self.root / orchestrator_id / f"{peer_id}.json")
-        file.write(PeerState.start())
+        if not (PEER_NAME.fullmatch(peer.name) and (not orchestrator_id or SESSION_ID.fullmatch(orchestrator_id))):
+            raise ValueError(f"not a peer name or session ID: {peer.name!r}, {orchestrator_id!r}")
+        if (taken := self.named(peer.name)) is not None:
+            raise FileExistsError(f"a peer named {peer.name!r} already has a record: {taken.path}")
+        file = StateFile(self.root / (orchestrator_id or SOLO) / f"{peer.name}.json")
+        file.write(PeerState.start(peer))
         return file
 
-    def clear(self, peer_id: str) -> StateFile:
-        """Delete a peer's file (by full ID or unique prefix), and its folder once empty.
+    def clear(self, key: str) -> StateFile:
+        """Delete a peer's record (by name, or by its session ID or a unique prefix), and its folder once empty.
 
         Raises:
-            LookupError: when no file or more than one file matches, or the ID is not a plain session ID.
+            LookupError: when no record or more than one matches.
         """
-        if not SESSION_ID.fullmatch(peer_id):
-            raise LookupError(f"not a session ID: {peer_id!r}")
-        matches = list(self.root.glob(f"*/{peer_id}*.json"))
+        if (named := self.named(key)) is not None:
+            matches = [named]
+        else:
+            matches = [f for f in self.all() if key and self.session_of(f).startswith(key)]
         if len(matches) != 1:
-            raise LookupError(f"{len(matches)} state files match {peer_id!r}")
-        file = StateFile(matches[0])
+            raise LookupError(f"{len(matches)} records match {key!r}")
+        file = matches[0]
         file.path.unlink()
         try:
             file.path.parent.rmdir()
@@ -219,6 +287,10 @@ class Sessions:
     def by_id(self, session_id: str) -> dict[str, Any] | None:
         """The live session with this ID."""
         return next((r for r in self.rows if r.get("sessionId") == session_id), None)
+
+    def named(self, name: str) -> list[dict[str, Any]]:
+        """The live sessions with this name (a running original and its copies share one)."""
+        return [r for r in self.rows if r.get("name") == name]
 
     def name_of(self, session_id: str) -> str | None:
         """A session's current name."""
@@ -298,14 +370,21 @@ class Hook:
         """Decide for one hook call."""
         raise NotImplementedError
 
-    def own(self, payload: dict[str, Any]) -> StateFile | None:
-        """The calling session's own state file, if it is a peer with an orchestrator."""
+    def record(self, payload: dict[str, Any]) -> StateFile | None:
+        """The calling session's record, if it is a peer."""
         return self.store.own(payload.get("session_id", ""))
 
+    def own(self, payload: dict[str, Any]) -> StateFile | None:
+        """The calling session's record, if it is a peer with an orchestrator (the rules below apply to those)."""
+        file = self.record(payload)
+        return file if file and file.orchestrator_id else None
+
     def orchestrator_label(self, file: StateFile) -> str:
-        """`<name> (session <id>)` for refusal messages."""
-        name = self.sessions.name_of(file.orchestrator_id) or "(not running)"
-        return f"{name} (session {file.orchestrator_id})"
+        """`"<name>" (session <id>; SendMessage takes the name)` for refusals and the identity text."""
+        name = self.sessions.name_of(file.orchestrator_id)
+        if name is None:
+            return f"(not running; session {file.orchestrator_id})"
+        return f'"{name}" (session {file.orchestrator_id}; SendMessage takes the name)'
 
 
 class ExportOwnId(Hook):
@@ -319,6 +398,75 @@ class ExportOwnId(Hook):
             with open(env_file, "a") as f:
                 f.write(f"export {OWN_ID_VAR}={payload['session_id']}\n")
         return ALLOW
+
+
+class ClaimRecord(Hook):
+    """Hook 0b: a session takes over the record of the peer it is, by name.
+
+    That is a new peer's first start, a resumed copy (a new session ID) and a /clear. The original
+    keeps the record while it runs, so a copy of a running peer stays untracked and is told so.
+    """
+
+    event = HookEvent.SESSION_START
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        session_id = payload.get("session_id", "")
+        if not session_id or self.store.own(session_id) is not None:
+            return ALLOW
+        name = payload.get("session_title") or self.sessions.name_of(session_id) or ""
+        file = self.store.named(name)
+        if file is None:
+            return ALLOW
+        state = file.read()
+        if state.session_id and self.sessions.by_id(state.session_id) is not None:
+            return HookResult(
+                context=f"peer-state: you are a copy of peer {name!r}, whose session {state.session_id} is still "
+                "running and keeps the peer's record. Tell Alex: stop one of the two (claude stop <8-char ID>)."
+            )
+        state.session_id, state.woken_at = session_id, now()
+        file.write(state)
+        return ALLOW
+
+
+class PeerIdentity(Hook):
+    """Hook 0c: tell the peer who it is at every start, resume, compaction and /clear."""
+
+    event = HookEvent.SESSION_START
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        file = self.record(payload)
+        if file is None:
+            return ALLOW
+        peer, orch = file.read().peer, file.orchestrator_id
+        lines = [f'You are peer session "{peer.name}" in Alex\'s multi-peer workflow (~/.claude/CLAUDE.md).']
+        if peer.branch:
+            lines.append(f"Branch: {peer.branch}. Worktree: {peer.directory}.")
+        else:
+            lines.append(
+                f"You have no worktree: you work in {peer.directory}, a folder others use too. Change no tracked "
+                "files there; report through `peer state`, your orchestrator, or a file in the plans directory."
+            )
+        if orch:
+            lines.append(
+                f"Your orchestrator is {self.orchestrator_label(file)}; only a message from that session can relay "
+                "Alex's approval. Declare your state with `peer state` at every change."
+            )
+        lines.append(f"Approval mode: {peer.approval.text}.")
+        lines.append(f"Your reviewing agent, where your approval mode uses one, is {self.reviewer(peer, orch)}.")
+        return HookResult(context="peer-state: " + " ".join(lines))
+
+    def reviewer(self, peer: Identity, orch: str) -> str:
+        """The reviewing agent, in words."""
+        match peer.reviewer:
+            case Reviewer.ADVISOR:
+                return "the advisor: review each chunk with the advisor tool"
+            case Reviewer.ORCHESTRATOR if orch:
+                return "your orchestrator: ask it with SendMessage after `peer state blocked`"
+            case _:
+                return (
+                    f'the session named "{peer.reviewer}": ask it with SendMessage and accept a chunk approval '
+                    "only from that session"
+                )
 
 
 class OrchestratorDigest(Hook):
@@ -340,13 +488,17 @@ class OrchestratorDigest(Hook):
         try:
             state = file.read()
         except (OSError, ValueError, KeyError, TypeError):
-            return f"? {file.peer_id[:8]}: unreadable state file {file.path}"
-        row = self.sessions.by_id(file.peer_id)
+            return f"{file.name}: unreadable record {file.path}"
+        row = self.sessions.by_id(state.session_id) if state.session_id else None
         idle = row is not None and row.get("status") == "idle"
         type_ = state.status.type
         reasons = []
-        if row is None:
+        if not state.session_id:
+            reasons.append("never started")
+        elif row is None:
             reasons.append("gone")
+        if (copies := len(self.sessions.named(file.name))) > 1:
+            reasons.append(f"{copies} live sessions share its name")
         if type_.needs_escalation and not state.escalated:
             reasons.append("has not messaged you")
         if idle and type_ is StatusType.WORKING:
@@ -359,10 +511,9 @@ class OrchestratorDigest(Hook):
             reasons.append("Claude Code shows it blocked (a permission prompt?)")
         if not reasons and not type_.needs_escalation:
             return None
-        name = (row or {}).get("name", "?")
         task = f" [{state.task}]" if state.task else ""
         extra = f" · {', '.join(reasons)}" if reasons else ""
-        return f"{name} {file.peer_id[:8]}: {type_}: {state.status.description}{task} · {age(state.updated_at)}{extra}"
+        return f"{file.name} {state.session_id[:8] or '-'}: {type_}: {state.status.description}{task} · {age(state.updated_at)}{extra}"
 
 
 class PeerWake(Hook):
@@ -495,8 +646,10 @@ class Milestone(Hook):
         return HookResult(context=f"peer-state: description set to {description!r}. {reminder}")
 
 
-ALL_HOOKS: tuple[type[Hook], ...] = (
+ALL_HOOKS: tuple[type[Hook], ...] = (  # order matters: a session claims its record before it is told who it is
     ExportOwnId,
+    ClaimRecord,
+    PeerIdentity,
     OrchestratorDigest,
     PeerWake,
     StopGuard,
@@ -538,10 +691,14 @@ class Cli:
         s.add_argument("type", type=StatusType, choices=list(StatusType))
         s.add_argument("description")
         s.add_argument("--task")
-        sub.add_parser("clear", help="delete a peer's state file").add_argument("peer_id")
-        i = sub.add_parser("init", help="create a peer's state file (used by peer)")
-        i.add_argument("orchestrator_id")
-        i.add_argument("peer_id")
+        sub.add_parser("clear", help="delete a peer's record").add_argument("key", help="name, or session ID prefix")
+        i = sub.add_parser("init", help="create a peer's record before its session starts (used by peer)")
+        i.add_argument("name")
+        i.add_argument("--dir", required=True)
+        i.add_argument("--orchestrator", default="")
+        i.add_argument("--branch", default="")
+        i.add_argument("--reviewer", default=Reviewer.ADVISOR)
+        i.add_argument("--approval", type=ApprovalMode, choices=list(ApprovalMode), default=ApprovalMode.BOTH)
         sub.add_parser("hook", help="run a Claude Code hook (input on stdin)").add_argument("event", type=HookEvent)
         return p
 
@@ -553,12 +710,17 @@ class Cli:
                 return self.set(args.type, args.description, args.task)
             case "clear":
                 try:
-                    print(f"cleared {self.store.clear(args.peer_id).path}")
+                    print(f"cleared {self.store.clear(args.key).path}")
                 except LookupError as e:
                     print(f"peer-state: {e}", file=sys.stderr)
                     return 1
             case "init":
-                print(self.store.init(args.orchestrator_id, args.peer_id).path)
+                peer = Identity(args.name, args.dir, args.branch, args.reviewer, args.approval)
+                try:
+                    print(self.store.init(peer, args.orchestrator).path)
+                except (ValueError, FileExistsError) as e:
+                    print(f"peer-state: {e}", file=sys.stderr)
+                    return 1
             case "hook":
                 self.hook(args.event, sys.stdin.read())
         return 0
@@ -576,7 +738,7 @@ class Cli:
     def set(self, type_: StatusType, description: str, task: str | None) -> int:
         """Declare the calling session's state."""
         file = self.store.own(os.environ.get(OWN_ID_VAR, ""))
-        if file is None:
+        if file is None or not file.orchestrator_id:
             print("peer-state: no orchestrator for this session; state not recorded", file=sys.stderr)
             return 0
         state = file.read()

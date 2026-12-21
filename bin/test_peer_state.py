@@ -14,6 +14,12 @@ _loader.exec_module(ps)
 
 ORCH = "0rch0000-0000-0000-0000-000000000000"
 PEER = "peer0000-0000-0000-0000-000000000000"
+COPY = "c0py0000-0000-0000-0000-000000000000"
+NAME = "repo-peer"
+
+
+def identity(**kw):
+    return ps.Identity(**{"name": NAME, "directory": "/w/repo.worktrees/peer", "branch": "peer", **kw})
 
 
 @pytest.fixture
@@ -23,8 +29,15 @@ def store(tmp_path):
 
 @pytest.fixture
 def peer(store, monkeypatch):
+    """An orchestrated peer whose session PEER has claimed its record."""
     monkeypatch.setenv(ps.OWN_ID_VAR, PEER)
-    return store.init(ORCH, PEER)
+    file = store.init(identity(), ORCH)
+    start(store)
+    return file
+
+
+def start(store, session=PEER, source="startup", title=NAME, live=None):
+    return hook(store, "SessionStart", {"session_id": session, "source": source, "session_title": title}, live)
 
 
 def test_unknown_type_refused(peer):
@@ -36,18 +49,23 @@ def test_unknown_type_refused(peer):
 
 
 def test_init_round_trip_and_layout(store, peer):
-    assert peer.orchestrator_id == ORCH and peer.peer_id == PEER
+    assert (peer.orchestrator_id, peer.name, peer.path.parent.name) == (ORCH, NAME, ORCH)
     state = peer.read()
-    assert state.status.type is ps.StatusType.WORKING
-    assert not state.redeclare_owed
+    assert (state.status.type, state.session_id, state.peer) == (ps.StatusType.WORKING, PEER, identity())
     assert json.loads(peer.path.read_text())["status"] == {"type": "working", "description": "starting"}
-    assert store.own(PEER) == peer and store.peers_of(ORCH) == [peer]
+    assert store.own(PEER) == peer and store.named(NAME) == peer and store.peers_of(ORCH) == [peer]
     assert store.own("nobody") is None and store.own("") is None
+
+
+def test_init_refuses_a_taken_name(store, peer):
+    with pytest.raises(FileExistsError):
+        store.init(identity(directory="/elsewhere"))  # under another folder too
+    assert ps.Cli(store).run(["init", NAME, "--dir", "/x"]) == 1
 
 
 def test_write_leaves_no_temp_files(peer):
     peer.write(peer.read())
-    assert [p.name for p in peer.path.parent.iterdir()] == [f"{PEER}.json"]
+    assert [p.name for p in peer.path.parent.iterdir()] == [f"{NAME}.json"]
 
 
 def test_set_declares_and_rearms_escalation_only_on_change(store, peer):
@@ -67,25 +85,32 @@ def test_set_declares_and_rearms_escalation_only_on_change(store, peer):
     assert state.escalated and not state.redeclare_owed and state.task == "chunk 3"
 
 
-def test_set_without_orchestrator_is_a_no_op(store, monkeypatch, capsys):
-    monkeypatch.setenv(ps.OWN_ID_VAR, "lonely")
+@pytest.mark.parametrize("session", ["lonely", "solo-peer"])
+def test_set_without_orchestrator_is_a_no_op(store, monkeypatch, capsys, session):
+    store.init(identity(name="solo"))
+    start(store, session="solo-peer", title="solo")
+    monkeypatch.setenv(ps.OWN_ID_VAR, session)
     assert ps.Cli(store).run(["set", "done", "x"]) == 0
     assert "not recorded" in capsys.readouterr().err
+    assert store.named("solo").read().status.type is ps.StatusType.WORKING
 
 
-def test_clear_by_prefix_removes_empty_folder(store, peer):
-    assert ps.Cli(store).run(["clear", PEER[:8]]) == 0
+@pytest.mark.parametrize("key", [NAME, PEER[:8], PEER])
+def test_clear_by_name_or_session_removes_empty_folder(store, peer, key):
+    assert ps.Cli(store).run(["clear", key]) == 0
     assert not peer.path.parent.exists()
-    assert ps.Cli(store).run(["clear", PEER[:8]]) == 1
+    assert ps.Cli(store).run(["clear", key]) == 1
 
 
-@pytest.mark.parametrize("bad", ["", "../../settings", "a/b", ".."])
-def test_clear_and_init_refuse_non_ids(store, peer, tmp_path, bad):
+@pytest.mark.parametrize("bad", ["", "../../settings", "a/b", "..", "*", ".hidden"])
+def test_clear_and_init_refuse_bad_names(store, peer, tmp_path, bad):
     (tmp_path.parent / "settings.json").write_text("{}")
     assert ps.Cli(store).run(["clear", bad]) == 1
     assert peer.path.exists() and (tmp_path.parent / "settings.json").exists()
     with pytest.raises(ValueError):
-        store.init(ORCH, bad)
+        store.init(identity(name=bad))
+    with pytest.raises(ValueError):
+        store.init(identity(name="ok"), orchestrator_id=bad or "../x")
 
 
 # --- hooks -------------------------------------------------------------------
@@ -94,10 +119,12 @@ ORCH_NAME = "orchestrator"
 ORCH_PID = 4242
 
 
-def sessions(peer_status="busy", peer_state="working", peer_alive=True):
+def sessions(peer_status="busy", peer_state="working", peer_alive=True, copy_alive=False):
     rows = [{"sessionId": ORCH, "name": ORCH_NAME, "pid": ORCH_PID, "status": "busy", "state": None}]
     if peer_alive:
-        rows.append({"sessionId": PEER, "name": "repo-peer", "pid": 7, "status": peer_status, "state": peer_state})
+        rows.append({"sessionId": PEER, "name": NAME, "pid": 7, "status": peer_status, "state": peer_state})
+    if copy_alive:
+        rows.append({"sessionId": COPY, "name": NAME, "pid": 8, "status": "busy", "state": None})
     return ps.Sessions(rows)
 
 
@@ -141,6 +168,71 @@ def test_session_start_exports_own_id(store, tmp_path, monkeypatch):
     assert env.read_text() == f"export {ps.OWN_ID_VAR}={PEER}\n"
 
 
+def test_first_start_claims_the_record_and_tells_the_peer_who_it_is(store):
+    store.init(identity(reviewer="orchestrator", approval=ps.ApprovalMode.AGENT), ORCH)
+    context = start(store).context
+    assert store.own(PEER).read().session_id == PEER
+    assert f'peer session "{NAME}"' in context and "Worktree: /w/repo.worktrees/peer" in context
+    assert f'"{ORCH_NAME}" (session {ORCH}; SendMessage takes the name)' in context and "Agent Approval" in context
+    assert "reviewing agent, where your approval mode uses one, is your orchestrator" in context
+    assert start(store, source="compact").context == context  # told again after compaction
+
+
+def test_name_from_the_listing_when_the_payload_has_no_title(store):
+    store.init(identity(), ORCH)
+    start(store, title="")
+    assert store.own(PEER) is not None
+
+
+@pytest.mark.parametrize(
+    ("reviewer", "orch", "expected"),
+    [
+        ("advisor", ORCH, "the advisor"),
+        ("orchestrator", ORCH, "your orchestrator"),
+        ("repo-reviewer", "", 'the session named "repo-reviewer"'),
+    ],
+)
+def test_identity_reviewer(store, reviewer, orch, expected):
+    store.init(identity(reviewer=reviewer), orch)
+    assert f"is {expected}" in start(store).context
+
+
+def test_no_worktree_and_solo_identity(store):
+    store.init(identity(branch="", directory="/w/repo"))
+    context = start(store).context
+    assert "no worktree: you work in /w/repo" in context and "Change no tracked files" in context
+    assert "orchestrator" not in context.replace("your orchestrator, or", "")
+
+
+def test_solo_peer_skips_the_orchestrator_rules(store):
+    store.init(identity())
+    start(store)
+    assert stop(store) is None
+    assert send(store).refusal is None
+
+
+def test_copy_of_a_running_peer_stays_untracked(store, peer):
+    result = start(store, session=COPY, source="fork", live=sessions(copy_alive=True))
+    assert "you are a copy" in result.context and PEER in result.context
+    assert store.own(PEER) == peer and store.own(COPY) is None
+
+
+@pytest.mark.parametrize("source", ["fork", "clear"])
+def test_new_session_takes_over_once_the_old_one_is_gone(store, peer, source):
+    declare(store, "blocked", "needs review")
+    send(store, event="PostToolUse")
+    result = start(store, session=COPY, source=source, live=sessions(peer_alive=False, copy_alive=True))
+    assert f'peer session "{NAME}"' in result.context
+    assert store.own(PEER) is None and store.own(COPY) == peer
+    state = peer.read()
+    assert (state.status.description, state.escalated, state.redeclare_owed) == ("needs review", True, True)
+
+
+def test_unrelated_session_claims_nothing(store, peer):
+    assert start(store, session=COPY, title="something-else").context is None
+    assert store.own(COPY) is None
+
+
 def test_stop_rules(store, peer):
     wake(store)  # the briefing's prompt hook can fire after init
     assert "working" in stop(store)
@@ -151,7 +243,7 @@ def test_stop_rules(store, peer):
     declare(store, "waiting", "CI running")
     assert stop(store) is None
     declare(store, "blocked", "needs review")
-    assert f"{ORCH_NAME} (session {ORCH})" in stop(store)
+    assert f'"{ORCH_NAME}" (session {ORCH}; SendMessage takes the name)' in stop(store)
     send(store, event="PostToolUse")
     assert stop(store) is None
 
@@ -261,11 +353,12 @@ def test_orchestrator_digest(store, peer):
         ).context
 
     assert digest() is None  # working and busy: healthy
+    assert "2 live sessions share its name" in digest(copy_alive=True)
     assert "idle while declared working" in digest(peer_status="idle")
     assert "permission prompt" in digest(peer_state="blocked")
     declare(store, "blocked", "needs review", "--task", "chunk 3")
     line = digest()
-    assert line.splitlines()[1].startswith(f"repo-peer {PEER[:8]}: blocked: needs review [chunk 3] · 0m")
+    assert line.splitlines()[1].startswith(f"{NAME} {PEER[:8]}: blocked: needs review [chunk 3] · 0m")
     assert "has not messaged you" in line
     assert "gone" in digest(peer_alive=False)
     declare(store, "waiting", "CI running")
@@ -274,6 +367,12 @@ def test_orchestrator_digest(store, peer):
     state.updated_at = "2000-01-01T00:00:00+00:00"
     peer.write(state)
     assert "stale" in digest()
+
+
+def test_digest_shows_a_peer_that_never_started(store):
+    store.init(identity(), ORCH)
+    context = ps.run_hook(ps.HookEvent.USER_PROMPT_SUBMIT, {"session_id": ORCH}, store, sessions(peer_alive=False))
+    assert f"{NAME} -: working: starting" in context.context and "never started" in context.context
 
 
 def test_output_contract():
