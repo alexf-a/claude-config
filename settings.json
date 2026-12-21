@@ -1,5 +1,8 @@
 {
   "model": "opus",
+  "enabledMcpjsonServers": [
+    "icloud-real"
+  ],
   "enabledPlugins": {
     "ponytail@ponytail": true,
     "pstack@cursor-plugins": true
@@ -26,7 +29,7 @@
       "autoCompactWindow": 400000
     },
     "claude-opus-5-5": {
-      "effortLevel": "medium",
+      "effortLevel": "xhigh",
       "autoCompactWindow": "auto"
     },
     "claude-fable-5-2": {
@@ -37,9 +40,6 @@
   "plansDirectory": ".claude/local/plans",
   "autoMemoryEnabled": false,
   "theme": "dark",
-  "enabledMcpjsonServers": [
-    "icloud-real"
-  ],
   "hooks": {
     "SessionStart": [
       {
