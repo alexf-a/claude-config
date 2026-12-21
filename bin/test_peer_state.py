@@ -444,3 +444,69 @@ def test_solo_peer_cannot_name_an_orchestrator_reviewer(store, monkeypatch):
 def test_change_outside_a_peer_fails(store, monkeypatch):
     monkeypatch.setenv(ps.OWN_ID_VAR, "nobody")
     assert ps.Cli(store, sessions()).run(["approval", "alex"]) == 1
+
+
+def test_peer_commands_fall_back_to_claude_codes_own_session_id(store, peer, monkeypatch):
+    monkeypatch.delenv(ps.OWN_ID_VAR)
+    monkeypatch.setenv(ps.CODE_ID_VAR, PEER)
+    declare(store, "done", "shipped")
+    assert peer.read().status.type is ps.StatusType.DONE
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """A git repo (main checkout) and a linked worktree on branch feat/x."""
+    main, linked = tmp_path / "repo", tmp_path / "repo.worktrees" / "feat-x"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(main)]
+    main.mkdir()
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    subprocess.run([*git, "worktree", "add", "-q", "-b", "feat/x", str(linked)], check=True)
+    return main, linked
+
+
+def adopt(store, *args, cwd="/w", name=NAME, copy=False):
+    rows = [{"sessionId": ORCH, "name": ORCH_NAME, "pid": ORCH_PID, "cwd": "/o"}]
+    rows.append({"sessionId": PEER, "name": name, "pid": 7, "cwd": str(cwd)})
+    if copy:
+        rows.append({"sessionId": COPY, "name": name, "pid": 8, "cwd": str(cwd)})
+    return ps.Cli(store, ps.Sessions(rows)).run(["adopt", *args])
+
+
+def test_adopt_records_a_running_peer_claimed_at_once(store, repo):
+    _, linked = repo
+    assert adopt(store, NAME, "--orchestrator", ORCH_NAME, "--approval", "agent", cwd=linked) == 0
+    file = store.own(PEER)
+    state = file.read()
+    assert (file.orchestrator_id, state.peer.branch, state.peer.directory) == (ORCH, "feat/x", str(linked))
+    assert (state.peer.approval, state.peer.reviewer) == (ps.ApprovalMode.AGENT, ps.Reviewer.ADVISOR)
+    assert "Your state says working" in stop(store)  # the hooks apply before its next start
+    assert f'peer session "{NAME}"' in start(store).context and store.own(PEER) == file
+
+
+def test_adopt_main_checkout_or_solo(store, repo):
+    main, _ = repo
+    assert adopt(store, PEER[:8], cwd=main) == 0
+    file = store.own(PEER)
+    assert (file.orchestrator_id, file.read().peer.branch) == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("args", "kw"),
+    [
+        ((NAME,), {"copy": True}),  # a running original and its copy share the name
+        (("nobody",), {}),
+        (("has spaces",), {"name": "has spaces"}),  # not a name peer gives, so a resumed copy could never claim it
+        ((NAME, "--orchestrator", "nobody"), {}),
+        ((NAME, "--reviewer", "orchestrator"), {}),  # a solo peer has no orchestrator to review
+    ],
+)
+def test_adopt_refuses(store, args, kw):
+    assert adopt(store, *args, **kw) == 1
+    assert store.all() == []
+
+
+def test_adopt_by_id_picks_one_of_two_copies_and_refuses_a_taken_name(store):
+    assert adopt(store, COPY[:8], copy=True) == 0
+    assert store.own(COPY) is not None
+    assert adopt(store, PEER[:8], copy=True) == 1

@@ -11,6 +11,7 @@ usage: peer <branch> "<briefing>" [flags...]
        peer state approval <alex|agent|both>
        peer state reviewer <advisor|orchestrator|session name>
        peer state clear <peer name, or its session ID or a prefix of it>
+       peer adopt <session name or ID> [--orchestrator <session>] [--reviewer <who>] [--approval <mode>]
        peer --help
 
 Start a Claude Code peer session. Run it inside the target repo (its main
@@ -68,6 +69,16 @@ What it does:
   restarts extensions once, and later adds don't. Without it, the first add does
   the same restart mid-session.
 
+Adopting a running peer that has no record (e.g. started before records existed):
+- Run peer adopt from its orchestrator's session, or pass --orchestrator (a
+  session name or ID). From a plain shell without it, the peer is solo.
+  --reviewer and --approval as above.
+- It records the session's folder and, when that folder is a linked worktree,
+  its branch. The session must be running, the only live one with its name (or
+  give its ID), and named as peer would name it.
+- The hooks apply at once; the peer is told who it is at its next start,
+  resume, compaction or /clear.
+
 Resuming a peer:
 - claude --bg --resume <full session id> (as claude agents --json --all prints
   it). A short ID opens a session picker that a background session can't answer,
@@ -97,6 +108,13 @@ if [ "${1-}" = --help ] || [ "${1-}" = -h ]; then
   exit 0
 fi
 here=$(dirname "$(realpath "$0")")
+# The calling session, if any, becomes the peer's orchestrator. Claude Code's own ID covers a session started before
+# the hook that exports CLAUDE_PEER_SESSION_ID; that one comes first, since it is updated at /clear.
+orch=${CLAUDE_PEER_SESSION_ID:-${CLAUDE_CODE_SESSION_ID-}}
+if [ "${1-}" = adopt ]; then
+  shift
+  exec "$here/peer-state" adopt --orchestrator "$orch" "$@"
+fi
 # peer state …: declare this session's state, or clear a peer's file (peer-state does the work).
 if [ "${1-}" = state ]; then
   shift
@@ -143,7 +161,6 @@ set -- ${args[@]+"${args[@]}"}
 
 # Resolve the reviewer before touching git, so a bad one fails cleanly. A session is stored by name:
 # a resumed copy keeps the name, not the ID.
-orch=${CLAUDE_PEER_SESSION_ID-} # the calling session, if any, becomes the peer's orchestrator
 case $reviewer in
   advisor) ;;
   orchestrator)

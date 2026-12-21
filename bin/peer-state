@@ -15,6 +15,7 @@ Usage:
     peer-state approval <alex|agent|both>      (when Alex changes the peer's approval mode)
     peer-state reviewer <advisor|orchestrator|session name>   (when Alex changes its reviewing agent)
     peer-state clear <peer name, or its session ID or a prefix of it>
+    peer-state adopt <session name or ID> [--orchestrator S] [--reviewer R] [--approval M]   (used by peer adopt)
     peer-state init <name> --dir D [--orchestrator ID] [--branch B] [--reviewer R] [--approval M]
     peer-state hook <SessionStart|UserPromptSubmit|Stop|PreToolUse|PostToolUse>  (hook input on stdin)
 """
@@ -38,10 +39,17 @@ from typing import Any, ClassVar
 
 ROOT = Path.home() / ".claude" / "peer-state"
 OWN_ID_VAR = "CLAUDE_PEER_SESSION_ID"
+# Claude Code's own: covers a session started before the hook that exports OWN_ID_VAR; may be stale after /clear.
+CODE_ID_VAR = "CLAUDE_CODE_SESSION_ID"
 STALE_MINUTES = 120  # a working or waiting peer with no state update for this long is shown as stale
 SESSION_ID = re.compile(r"[\w-]+")  # no path separators or dots: IDs become glob patterns and file names
 PEER_NAME = re.compile(r"\w[\w.-]*")  # `peer` builds it from a folder and a branch; no separators or glob characters
 SOLO = "_solo"  # the folder of peers started from a plain shell, with no orchestrator
+
+
+def own_session_id() -> str:
+    """This session's ID, for the commands it runs in its Bash tool."""
+    return os.environ.get(OWN_ID_VAR) or os.environ.get(CODE_ID_VAR, "")
 
 
 def now() -> str:
@@ -100,6 +108,16 @@ class Identity:
     branch: str = ""  # empty: no worktree; the peer works in a folder others use too
     reviewer: str = Reviewer.ADVISOR  # a Reviewer, or the name of a reviewing session
     approval: ApprovalMode = ApprovalMode.BOTH
+
+    @staticmethod
+    def branch_in(directory: str) -> str:
+        """The branch checked out in a linked git worktree; empty for a main checkout or a plain folder."""
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-C", directory, *args], check=False, capture_output=True, text=True).stdout
+
+        dirs = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").split()
+        return git("branch", "--show-current").strip() if len(dirs) == 2 and dirs[0] != dirs[1] else ""
 
 
 @dataclass
@@ -228,19 +246,22 @@ class StateStore:
             return []
         return [StateFile(p) for p in sorted((self.root / orchestrator_id).glob("*.json"))]
 
-    def init(self, peer: Identity, orchestrator_id: str = "") -> StateFile:
-        """Create a peer's record before its session starts; the session claims it at SessionStart.
+    def init(self, peer: Identity, orchestrator_id: str = "", session_id: str = "") -> StateFile:
+        """Create a peer's record: before its session starts, which claims it at SessionStart, or claimed already.
 
         Raises:
-            ValueError: when the name or orchestrator ID is malformed.
+            ValueError: when the name or a session ID is malformed.
             FileExistsError: when a peer with this name already has a record.
         """
-        if not (PEER_NAME.fullmatch(peer.name) and (not orchestrator_id or SESSION_ID.fullmatch(orchestrator_id))):
-            raise ValueError(f"not a peer name or session ID: {peer.name!r}, {orchestrator_id!r}")
+        ids_ok = all(not s or SESSION_ID.fullmatch(s) for s in (orchestrator_id, session_id))
+        if not (PEER_NAME.fullmatch(peer.name) and ids_ok):
+            raise ValueError(f"not a peer name or session ID: {peer.name!r}, {orchestrator_id!r}, {session_id!r}")
         if (taken := self.named(peer.name)) is not None:
             raise FileExistsError(f"a peer named {peer.name!r} already has a record: {taken.path}")
         file = StateFile(self.root / (orchestrator_id or SOLO) / f"{peer.name}.json")
-        file.write(PeerState.start(peer))
+        state = PeerState.start(peer)
+        state.session_id = session_id
+        file.write(state)
         return file
 
     def clear(self, key: str) -> StateFile:
@@ -294,6 +315,10 @@ class Sessions:
     def named(self, name: str) -> list[dict[str, Any]]:
         """The live sessions with this name (a running original and its copies share one)."""
         return [r for r in self.rows if r.get("name") == name]
+
+    def matching(self, key: str) -> list[dict[str, Any]]:
+        """The live sessions with this name or a session ID starting with it."""
+        return [r for r in self.rows if key and (r.get("name") == key or r.get("sessionId", "").startswith(key))]
 
     def name_of(self, session_id: str) -> str | None:
         """A session's current name."""
@@ -715,6 +740,11 @@ class Cli:
         a.add_argument("mode", type=ApprovalMode, choices=list(ApprovalMode))
         sub.add_parser("reviewer", help="change this peer's reviewing agent (on Alex's word)").add_argument("who")
         sub.add_parser("clear", help="delete a peer's record").add_argument("key", help="name, or session ID prefix")
+        d = sub.add_parser("adopt", help="create the record of a running peer that has none (used by peer adopt)")
+        d.add_argument("session")
+        d.add_argument("--orchestrator", default="", help="session name or ID; none makes a solo peer")
+        d.add_argument("--reviewer", default=Reviewer.ADVISOR)
+        d.add_argument("--approval", type=ApprovalMode, choices=list(ApprovalMode), default=ApprovalMode.BOTH)
         i = sub.add_parser("init", help="create a peer's record before its session starts (used by peer)")
         i.add_argument("name")
         i.add_argument("--dir", required=True)
@@ -734,13 +764,17 @@ class Cli:
             case "approval":
                 return self.change(lambda peer, _: setattr(peer, "approval", args.mode))
             case "reviewer":
-                return self.change(lambda peer, file: setattr(peer, "reviewer", self.reviewer(args.who, file)))
+                return self.change(
+                    lambda peer, file: setattr(peer, "reviewer", self.reviewer(args.who, file.orchestrator_id))
+                )
             case "clear":
                 try:
                     print(f"cleared {self.store.clear(args.key).path}")
                 except LookupError as e:
                     print(f"peer-state: {e}", file=sys.stderr)
                     return 1
+            case "adopt":
+                return self.adopt(args.session, args.orchestrator, args.reviewer, args.approval)
             case "init":
                 peer = Identity(args.name, args.dir, args.branch, args.reviewer, args.approval)
                 try:
@@ -764,7 +798,7 @@ class Cli:
 
     def change(self, edit: Callable[[Identity, StateFile], None]) -> int:
         """Change the calling peer's identity in its record; it is told the new value at its next start."""
-        file = self.store.own(os.environ.get(OWN_ID_VAR, ""))
+        file = self.store.own(own_session_id())
         if file is None:
             print("peer-state: this session is not a peer; nothing changed", file=sys.stderr)
             return 1
@@ -778,24 +812,51 @@ class Cli:
         print(f"approval mode: {state.peer.approval.text}; reviewing agent: {state.peer.reviewer}")
         return 0
 
-    def reviewer(self, who: str, file: StateFile) -> str:
+    def adopt(self, key: str, orchestrator: str, reviewer: str, approval: ApprovalMode) -> int:
+        """Create the record of a running session that has none, claimed by it at once so the hooks apply now."""
+        try:
+            rows = self.sessions.matching(key)
+            if len(rows) != 1:
+                raise ValueError(f"{key!r} matches {len(rows)} running sessions; give one session's ID")
+            orch = ""
+            if orchestrator:
+                found = self.sessions.matching(orchestrator)
+                if len(found) != 1:
+                    raise ValueError(f"orchestrator {orchestrator!r} matches {len(found)} running sessions")
+                orch = found[0]["sessionId"]
+            row = rows[0]
+            peer = Identity(
+                row.get("name") or "",
+                row["cwd"],
+                Identity.branch_in(row["cwd"]),
+                self.reviewer(reviewer, orch),
+                approval,
+            )
+            file = self.store.init(peer, orch, row["sessionId"])
+        except (ValueError, FileExistsError, RuntimeError) as e:
+            print(f"peer-state: {e}", file=sys.stderr)
+            return 1
+        print(f"{file.path}\nIt is told who it is at its next start, resume, compaction or /clear.")
+        return 0
+
+    def reviewer(self, who: str, orchestrator_id: str) -> str:
         """Validate a reviewing agent: a Reviewer, or the name of exactly one live session.
 
         Raises:
             ValueError: when it is neither, or `orchestrator` for a peer without one.
         """
-        if who == Reviewer.ORCHESTRATOR and not file.orchestrator_id:
+        if who == Reviewer.ORCHESTRATOR and not orchestrator_id:
             raise ValueError("this peer has no orchestrator")
         if who in tuple(Reviewer):
             return who
-        names = {r.get("name") for r in self.sessions.rows if r.get("name") == who or r.get("sessionId", "").startswith(who)}
-        if len(names - {None}) != 1:
+        names = {r.get("name") for r in self.sessions.matching(who)} - {None}
+        if len(names) != 1:
             raise ValueError(f"{who!r} matches no single named session in claude agents")
-        return next(iter(names - {None}))
+        return next(iter(names))
 
     def set(self, type_: StatusType, description: str, task: str | None) -> int:
         """Declare the calling session's state."""
-        file = self.store.own(os.environ.get(OWN_ID_VAR, ""))
+        file = self.store.own(own_session_id())
         if file is None or not file.orchestrator_id:
             print("peer-state: no orchestrator for this session; state not recorded", file=sys.stderr)
             return 0
