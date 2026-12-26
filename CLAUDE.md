@@ -122,7 +122,7 @@ I enjoy and naturally incline towards abstract thinking/reasoning, system design
 
 ## Delegation and review
 
-- Set `model` and `effort` on every `Agent` call, from the table in `~/.claude/rules/pstack-models.md`. Never use `fable` unless Alex asks for it in the chat.
+- Set `model` and `effort` on every `Agent` call, from the table in `~/.claude/rules/pstack-models.md`. Never use `fable` unless Alex asks for it in the chat. When `/setup-pstack` rewrites that file, keep its table format and the rows that are not pstack roles.
 - A reviewer is a fresh agent with no conversation history.
 - Judge review findings one by one. Fix the ones you accept and do nothing for the ones you refute. Send a finding that changes the design to Alex with a recommendation.
 - When another agent's audit is handed to you, apply its direct recommendations and ask about the rest.

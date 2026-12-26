@@ -1,6 +1,6 @@
 # Models and effort per task
 
-The one table of which Claude model and effort each task uses. `opus` and `sonnet` are Agent tool aliases; `settings.json` (`env`) pins the version each one runs, and sets the model and effort of the main session. pstack reads its roles from this table: a role's row is its "line". `/setup-pstack` overwrites this file, so restore the first two rows after running it.
+The one table of which Claude model and effort each task uses. `opus` and `sonnet` are Agent tool aliases; `settings.json` (`env`) pins the version each one runs, and sets the model and effort of the main session. pstack reads its roles from this table: a role's row is its "line".
 
 # defaults: 3
 # budget: large (xhigh)
