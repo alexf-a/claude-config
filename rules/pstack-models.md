@@ -8,7 +8,7 @@ The one table of which Claude model and effort each task uses. `opus` and `sonne
 | Task / role | Model | Effort |
 |---|---|---|
 | verify skill (end of a phase or task) | sonnet | xhigh |
-| adversarial review (the review agent) | opus | high |
+| adversarial review (the review agent) | opus | xhigh |
 | feature, refactoring | opus | xhigh |
 | bug-fix | opus | xhigh |
 | perf-issue | opus | xhigh |
