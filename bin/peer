@@ -31,7 +31,7 @@ row with --plan, else the implementing peer row, or the research peer row with
 --no-worktree. --model and --effort are optional and override the row.
 
 Flags after the briefing go to `claude` as-is, except:
-  --plan              a planning peer: it writes the plan and implements nothing.
+  --plan              use the planning peer row; the briefing must say "plan first".
   --advisor <model>   advisor model for the session (the advisorModel setting).
                       Don't combine with your own --settings.
   --reviewer <who>    the peer's reviewing agent: advisor (the default),
