@@ -64,7 +64,9 @@ A **peer** is one Claude Code session working one task, one phase or one researc
 
 **The `peer` command.** Run `peer --help` (at `~/.claude/bin/peer`) before your first `peer` call in a session and follow it. It is the only reference for the command: starting, declaring state, resuming and tearing down peers.
 
-**Briefing.** The goal; the plan file and chunks to implement, or "plan first"; and constraints. A "plan first" peer is a planning peer (`peer --plan`): it only plans, and a new implementing peer implements the approved plan. When the reviewer is another peer, the orchestrator tells that peer which session it reviews. A peer's first step is setting up its environment (e.g. `uv sync`).
+**Briefing.** The goal; the plan file and chunks to implement, or "plan first"; and constraints. When the reviewer is another peer, the orchestrator tells that peer which session it reviews. A peer's first step is setting up its environment (e.g. `uv sync`).
+
+**Planning peers.** When a task needs a plan, the orchestrator starts a plan-only peer (`peer --plan --reviewer orchestrator`, briefed "plan first"), which writes the plan and implements nothing. The orchestrator reviews the plan until it approves it. In Agent Approval mode that approval is enough; in the other modes Alex approves the plan too. The orchestrator then tears the planning peer down and launches an implementing peer with the approved plan.
 
 **Watching.** `claude agents` lists sessions, `claude logs <name>` shows recent output, `claude attach <name>` opens one (← returns to agent view, Ctrl+Z to the shell). An orchestrator sees its peers that need attention (blocked, done, gone, or stale: working or waiting with no state update for 2 hours) in its prompt context automatically, so it doesn't poll.
 
