@@ -16,8 +16,8 @@ Parse `$ARGUMENTS`. Everything not listed here is passed on to `code-review` unc
 
 | Argument | Meaning | Default |
 |---|---|---|
-| `--model` | Model of the review agent (the Agent tool's `model`) | `opus` (Opus 5.5) |
-| `--effort` | Thinking effort of the review agent (the Agent tool's `effort`) | `high` |
+| `--model` | Model of the review agent (the Agent tool's `model`) | the `adversarial review` row of `~/.claude/rules/pstack-models.md` |
+| `--effort` | Thinking effort of the review agent (the Agent tool's `effort`) | the `adversarial review` row of `~/.claude/rules/pstack-models.md` |
 | `--level` | Effort level handed to `code-review` (`low`..`xhigh`) | `high` |
 | first bare word or path | Review target: PR number, branch or path | none, meaning the current diff |
 

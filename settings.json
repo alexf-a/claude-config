@@ -1,45 +1,13 @@
 {
   "model": "opus",
+  "env": {
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-6",
+    "CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL": "1"
+  },
   "enabledMcpjsonServers": [
     "icloud-real"
   ],
-  "enabledPlugins": {
-    "ponytail@ponytail": true,
-    "pstack@cursor-plugins": true
-  },
-  "extraKnownMarketplaces": {
-    "ponytail": {
-      "source": {
-        "source": "github",
-        "repo": "DietrichGebert/ponytail"
-      }
-    },
-    "cursor-plugins": {
-      "source": {
-        "source": "github",
-        "repo": "cursor/plugins"
-      },
-      "autoUpdate": true
-    }
-  },
-  "outputStyle": "Proactive",
-  "modelSettings": {
-    "claude-sonnet-5-5": {
-      "effortLevel": "high",
-      "autoCompactWindow": 400000
-    },
-    "claude-opus-5-5": {
-      "effortLevel": "xhigh",
-      "autoCompactWindow": "auto"
-    },
-    "claude-fable-5-2": {
-      "effortLevel": "medium"
-    }
-  },
-  "advisorModel": "opus",
-  "plansDirectory": ".claude/local/plans",
-  "autoMemoryEnabled": false,
-  "theme": "dark",
   "hooks": {
     "SessionStart": [
       {
@@ -98,5 +66,42 @@
         ]
       }
     ]
-  }
+  },
+  "enabledPlugins": {
+    "ponytail@ponytail": true,
+    "pstack@cursor-plugins": true
+  },
+  "extraKnownMarketplaces": {
+    "ponytail": {
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail"
+      }
+    },
+    "cursor-plugins": {
+      "source": {
+        "source": "github",
+        "repo": "cursor/plugins"
+      },
+      "autoUpdate": true
+    }
+  },
+  "outputStyle": "Proactive",
+  "modelSettings": {
+    "claude-sonnet-5-6": {
+      "effortLevel": "high",
+      "autoCompactWindow": 400000
+    },
+    "claude-opus-5-6": {
+      "effortLevel": "xhigh",
+      "autoCompactWindow": "auto"
+    },
+    "claude-fable-5-2": {
+      "effortLevel": "medium"
+    }
+  },
+  "advisorModel": "opus",
+  "plansDirectory": ".claude/local/plans",
+  "autoMemoryEnabled": false,
+  "theme": "dark"
 }

@@ -47,8 +47,8 @@ Follow this loop strictly:
 ### Implementing Phases/Tasks
 
 Implement the chunk workflow for each chunk until you complete the phase/task. At the end of each phase/task, apply the following 2 steps in sequence to the outputs of the last phase/task:
-1. Run the project's verify skill (e.g. `/verify-icloud-mcp`) with a Sonnet 5.5 subagent on XHigh effort. Skip this step in a project without one, and say so.
-2. Run the /adversarial-review skill with a Opus 5.5 subagent on High effort and High thoroughness as the code-review orchestrator.
+1. Run the project's verify skill (e.g. `/verify-icloud-mcp`) with a subagent. Skip this step in a project without one, and say so.
+2. Run the /adversarial-review skill.
 
 Address the findings from each step.
 
@@ -122,7 +122,7 @@ I enjoy and naturally incline towards abstract thinking/reasoning, system design
 
 ## Delegation and review
 
-- Set `model` and `effort` on every `Agent` call, from `~/.claude/rules/pstack-models.md`. Never use `fable` unless Alex asks for it in the chat.
+- Set `model` and `effort` on every `Agent` call, from the table in `~/.claude/rules/pstack-models.md`. Never use `fable` unless Alex asks for it in the chat.
 - A reviewer is a fresh agent with no conversation history.
 - Judge review findings one by one. Fix the ones you accept and do nothing for the ones you refute. Send a finding that changes the design to Alex with a recommendation.
 - When another agent's audit is handed to you, apply its direct recommendations and ask about the rest.
