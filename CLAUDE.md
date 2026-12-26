@@ -66,7 +66,9 @@ A **peer** is one Claude Code session working one task, one phase or one researc
 
 **Briefing.** The goal; the plan file and chunks to implement, or "plan first"; and constraints. When the reviewer is another peer, the orchestrator tells that peer which session it reviews. A peer's first step is setting up its environment (e.g. `uv sync`).
 
-**Planning peers.** When a task needs a plan, the orchestrator starts a plan-only peer (`peer --plan --reviewer orchestrator`, briefed "plan first"), which writes the plan and implements nothing. The orchestrator reviews the plan until it approves it. In Agent Approval mode that approval is enough; in the other modes Alex approves the plan too. The orchestrator then tears the planning peer down and launches an implementing peer with the approved plan.
+**Planning peers.** Who plans and implements depends on the approval mode.
+- **Agent Approval:** the orchestrator starts a plan-only peer (`peer --no-worktree <name> "<briefing>" --plan --reviewer orchestrator`, briefed "plan first"), which writes the plan and implements nothing. The orchestrator reviews the plan until it approves it, tears the planning peer down and launches an implementing peer with the approved plan.
+- **Alex approves (Alex Approval or both):** one peer plans and implements. It is started with `peer <branch> "<briefing>" --plan`, briefed "plan first". Once Alex approves the plan, and before the first chunk, the peer asks him to switch to the `implementing peer` row's model and effort (`/model`, this session only, and `/effort`).
 
 **Watching.** `claude agents` lists sessions, `claude logs <name>` shows recent output, `claude attach <name>` opens one (← returns to agent view, Ctrl+Z to the shell). An orchestrator sees its peers that need attention (blocked, done, gone, or stale: working or waiting with no state update for 2 hours) in its prompt context automatically, so it doesn't poll.
 
