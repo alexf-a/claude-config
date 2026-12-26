@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -511,3 +512,64 @@ def test_adopt_by_id_picks_one_of_two_copies_and_refuses_a_taken_name(store):
     assert adopt(store, COPY[:8], copy=True) == 0
     assert store.own(COPY) is not None
     assert adopt(store, PEER[:8], copy=True) == 1
+
+
+# --- models table ------------------------------------------------------------
+
+CONFIG = Path(__file__).parents[1]
+
+
+def models_table():
+    lines = (CONFIG / "rules/pstack-models.md").read_text().splitlines()
+    rows = (line.strip("|").split("|") for line in lines if line.startswith("|"))
+    return {task.strip(): (model.strip(), effort.strip()) for task, model, effort in rows}
+
+
+def test_settings_match_the_table():
+    settings = json.loads((CONFIG / "settings.json").read_text())
+
+    def pinned(model):
+        return settings["env"].get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL", model)
+
+    model, effort = models_table()["main session (orchestrator or solo)"]
+    assert pinned(settings["model"]) == pinned(model)
+    assert settings["modelSettings"][pinned(model)]["effortLevel"] == effort
+    assert pinned(settings["advisorModel"]) == pinned(models_table()["advisor"][0])
+
+
+@pytest.mark.parametrize(
+    ("worktree", "flags", "role"),
+    [
+        (True, [], "implementing peer"),
+        (True, ["--plan"], "planning peer"),
+        (False, [], "research peer"),
+        (False, ["--plan"], "planning peer"),
+        (True, ["--model", "haiku", "--effort", "low"], "implementing peer"),
+    ],
+)
+def test_peer_takes_model_and_effort_from_the_table(tmp_path, worktree, flags, role):
+    real_home = Path.home()
+    stubs, repo_dir, argv = tmp_path / "stubs", tmp_path / "repo", tmp_path / "argv"
+    stubs.mkdir()
+    for name, body in (("claude", f'printf "%s\\n" "$@" > "{argv}"'), ("code", "true")):
+        (stubs / name).write_text(f"#!/bin/sh\n{body}\n")
+        (stubs / name).chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")} | {
+        "HOME": str(tmp_path),  # keeps records and ~/.claude.json out of the real home
+        "PATH": f"{stubs}:{os.environ['PATH']}",
+        "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR", str(real_home / ".cache/uv")),
+        "UV_PYTHON_INSTALL_DIR": os.environ.get("UV_PYTHON_INSTALL_DIR", str(real_home / ".local/share/uv/python")),
+    }
+    subprocess.run(["git", "init", "-q", str(repo_dir)], check=True, env=env)
+    git = ["git", "-C", str(repo_dir), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "i"], check=True, env=env)
+    target = ["x"] if worktree else ["--no-worktree", "x"]
+    command = [str(CONFIG / "bin/peer"), *target, "brief", *flags]
+    subprocess.run(command, cwd=repo_dir, check=True, env=env, capture_output=True)
+    args = argv.read_text().splitlines()
+    model, effort = models_table()[role]
+    given = dict(zip(flags[::2], flags[1::2])) if "--model" in flags else {}
+    for flag, default in (("--model", model), ("--effort", effort)):  # claude takes the last one
+        values = [args[i + 1] for i, a in enumerate(args) if a == flag]
+        assert values == [default] + ([given[flag]] if flag in given else [])
+    assert "--plan" not in args

@@ -26,8 +26,12 @@ For a long briefing:
 it runs in the current folder (any folder, not only a repo), named
 <folder>-<name>.
 
-Flags after the briefing go to `claude` as-is (e.g. --model opus --effort high),
-except:
+Model and effort come from ~/.claude/rules/pstack-models.md: the planning peer
+row with --plan, else the implementing peer row, or the research peer row with
+--no-worktree. --model and --effort are optional and override the row.
+
+Flags after the briefing go to `claude` as-is, except:
+  --plan              a planning peer: it writes the plan and implements nothing.
   --advisor <model>   advisor model for the session (the advisorModel setting).
                       Don't combine with your own --settings.
   --reviewer <who>    the peer's reviewing agent: advisor (the default),
@@ -35,7 +39,8 @@ except:
                       name or ID (as in claude agents).
   --approval <mode>   alex, agent, or both (the default).
 The briefing names neither the reviewer nor the approval mode.
-e.g. peer fix/x "$(cat brief.md)" --model opus --effort high --advisor opus --reviewer orchestrator
+e.g. peer fix/x "$(cat brief.md)" --reviewer orchestrator
+     peer --no-worktree x-plan "$(cat brief.md)" --plan
 
 What it does:
 - Fetches origin, then creates ../<repo>.worktrees/<branch> (slashes in the branch
@@ -133,15 +138,19 @@ if [ $# -lt 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
 fi
 branch=$1 # with --no-worktree, only a name
 briefing=$2
-shift 2 # the rest go to claude as-is, except --advisor, --reviewer and --approval
+shift 2 # the rest go to claude as-is, except --plan, --advisor, --reviewer and --approval
 
 # --advisor <model> has no claude flag: it is the advisorModel setting.
 # shortcut: don't combine with your own --settings; merge into one JSON if both are needed.
 args=()
 reviewer=advisor
 approval=both
+plan=""
 while [ $# -gt 0 ]; do
-  if [ "$1" = --advisor ]; then
+  if [ "$1" = --plan ]; then
+    plan=1
+    shift
+  elif [ "$1" = --advisor ]; then
     [ $# -ge 2 ] || { echo "peer: --advisor needs a model" >&2; exit 2; }
     args+=(--settings "$(jq -cn --arg m "$2" '{advisorModel: $m}')")
     shift 2
@@ -171,6 +180,13 @@ case $reviewer in
       '[.[] | select(.name != null and (.name == $r or (.sessionId | startswith($r)))) | .name] | unique | if length == 1 then .[0] else empty end' || true)
     [ -n "$reviewer" ] || { echo "peer: --reviewer matches no single session in claude agents" >&2; exit 2; } ;;
 esac
+
+# Model and effort come from the table. They go first, so the caller's own flags win.
+if [ -n "$plan" ]; then role="planning peer"; elif [ -n "$worktree" ]; then role="implementing peer"; else role="research peer"; fi
+table="$here/../rules/pstack-models.md"
+read -r model effort < <(awk -F' *[|] *' -v role="$role" '$2 == role {print $3, $4}' "$table") || true
+[ -n "$effort" ] || { echo "peer: no '$role' row with a model and effort in $table" >&2; exit 1; }
+set -- --model "$model" --effort "$effort" "$@"
 
 # Main checkout, even when run from inside another worktree; none with --no-worktree outside a repo.
 main=""

@@ -58,13 +58,13 @@ For a multi-phased task, only apply the above 2 steps after each phase. Do not a
 
 A unit of work larger than a task is a **project**. An **orchestrator** session can manage a project: it decomposes the project into tasks and assigns a peer to each task, or sometimes to each phase of a task.
 
-A **peer** is one Claude Code session working one task, one phase or one research question. A peer that changes code works on its own git worktree and branch and follows "How we work" inside it. A peer that only researches runs without one and changes no tracked files. The orchestrator briefs and tracks the peers; sometimes Alex does that directly. Alex or the orchestrator starts a peer with `peer`.
+A **peer** is one Claude Code session working one task, one phase or one research question. A peer that changes code works on its own git worktree and branch and follows "How we work" inside it. A peer that only researches or plans runs without one and changes no tracked files. The orchestrator briefs and tracks the peers; sometimes Alex does that directly. Alex or the orchestrator starts a peer with `peer`.
 
 **Roles.** The orchestrator coordinates at a high level. It starts and briefs peers, relays Alex's decisions, brings Alex the findings that need him, and tears peers down after a merge. It does not implement chunks or run a peer's QA. Each peer runs its own QA end to end. That includes the project's real or staging stack when Alex has given his go for it, in the peer's session or relayed through the orchestrator in its briefing.
 
 **The `peer` command.** Run `peer --help` (at `~/.claude/bin/peer`) before your first `peer` call in a session and follow it. It is the only reference for the command: starting, declaring state, resuming and tearing down peers.
 
-**Briefing.** The goal; the plan file and chunks to implement, or "plan first"; and constraints. When the reviewer is another peer, the orchestrator tells that peer which session it reviews. A peer's first step is setting up its environment (e.g. `uv sync`).
+**Briefing.** The goal; the plan file and chunks to implement, or "plan first"; and constraints. A "plan first" peer is a planning peer (`peer --plan`): it only plans, and a new implementing peer implements the approved plan. When the reviewer is another peer, the orchestrator tells that peer which session it reviews. A peer's first step is setting up its environment (e.g. `uv sync`).
 
 **Watching.** `claude agents` lists sessions, `claude logs <name>` shows recent output, `claude attach <name>` opens one (← returns to agent view, Ctrl+Z to the shell). An orchestrator sees its peers that need attention (blocked, done, gone, or stale: working or waiting with no state update for 2 hours) in its prompt context automatically, so it doesn't poll.
 

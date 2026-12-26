@@ -1,12 +1,17 @@
 # Models and effort per task
 
-The one table of which Claude model and effort each task uses. `opus` and `sonnet` are Agent tool aliases; `settings.json` (`env`) pins the version each one runs, and sets the model and effort of the main session. pstack reads its roles from this table: a role's row is its "line".
+The one table of which Claude model and effort each task uses. `opus` and `sonnet` are model aliases; `settings.json` (`env`) pins the version each one runs. `peer` reads its three rows by name. Claude Code reads the main session and advisor only from `settings.json`, so change those two in both places (`bin/test_peer_state.py` checks they match). pstack reads its roles from this table: a role's row is its "line".
 
 # defaults: 3
 # budget: large (xhigh)
 
 | Task / role | Model | Effort |
 |---|---|---|
+| main session (orchestrator or solo) | opus | xhigh |
+| advisor | opus | - |
+| planning peer | opus | xhigh |
+| implementing peer | sonnet | high |
+| research peer | opus | xhigh |
 | verify skill (end of a phase or task) | sonnet | xhigh |
 | adversarial review (the review agent) | opus | xhigh |
 | feature, refactoring | opus | xhigh |
