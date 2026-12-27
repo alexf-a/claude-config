@@ -73,7 +73,9 @@ What it does:
   repo's window first. Save that window once as a workspace (File > Save Workspace
   As..., e.g. ~/Codes/<repo>.code-workspace) before the first peer: that save
   restarts extensions once, and later adds don't. Without it, the first add does
-  the same restart mid-session.
+  the same restart mid-session. VS Code asks whether to trust each new folder
+  until its parent is trusted, once per repo: Workspaces: Manage Workspace Trust >
+  Add Folder > ../<repo>.worktrees. No shell command or setting can add a folder.
 
 Adopting a running peer that has no record (e.g. started before records existed):
 - Run peer adopt from its orchestrator's session, or pass --orchestrator (a
