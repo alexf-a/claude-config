@@ -40,7 +40,7 @@ Flags after the briefing go to `claude` as-is, except:
   --approval <mode>   alex, agent, or both (the default).
 The briefing names neither the reviewer nor the approval mode.
 e.g. peer fix/x "$(cat brief.md)" --reviewer orchestrator
-     peer --no-worktree x-plan "$(cat brief.md)" --plan
+     peer x-plan "$(cat brief.md)" --plan
 
 What it does:
 - Fetches origin, then creates ../<repo>.worktrees/<branch> (slashes in the branch
@@ -52,9 +52,10 @@ What it does:
   worktree, so the spec and plans are shared and a peer's plan files land in the
   main checkout. The main checkout's plans directory (plansDirectory in its
   .claude/settings.json) is added as a working directory (--add-dir), so the
-  peer reads and writes plans there without a prompt (with --no-worktree too,
-  when run inside a repo). Other gitignored files (.env*, sessions/, data/,
-  .venv) are not copied; ask Alex if a task needs them.
+  peer reads and writes plans there without a prompt. With --no-worktree inside
+  a repo it can only read them: Claude Code blocks a background session's edits
+  in the main checkout. Other gitignored files (.env*, sessions/, data/, .venv)
+  are not copied; ask Alex if a task needs them.
 - Marks the worktree trusted in ~/.claude.json, but only if the main repo is
   already trusted: run `claude` once in a new repo first. With --no-worktree the
   current folder must already be trusted.
