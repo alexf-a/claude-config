@@ -21,7 +21,7 @@ Parse `$ARGUMENTS`. Everything not listed here is passed on to `code-review` unc
 | `--level` | Effort level handed to `code-review` (`low`..`xhigh`) | `high` |
 | first bare word or path | Review target: PR number, branch or path | none, meaning the current diff |
 
-`--effort` is the agent's thinking effort. `--level` is how thorough `code-review` itself is. They are separate. Use `max` or `ultra` only if the user typed it.
+`--effort` is the agent's thinking effort. `--level` is how thorough `code-review` itself is. They are separate. Use `max` or `ultra` for `--level` only if the user typed it.
 
 ## Steps
 
