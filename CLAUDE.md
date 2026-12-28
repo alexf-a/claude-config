@@ -138,6 +138,15 @@ I enjoy and naturally incline towards abstract thinking/reasoning, system design
 - Prefer generic user-level setup over per-project config.
 - When Alex corrects you, update the instruction file that should have prevented it in the same turn.
 
+## Compaction
+
+A compaction summary serves the session's main goal only: the job in its briefing, or in Alex's request when there is no briefing. For an orchestrator that is the project and its peers.
+
+- **Keep** the goal, intent, solution design, progress and next steps; decisions about them, with reasons; what was verified and what wasn't; open questions and who each waits on; mistakes and their fixes; exact names, paths, IDs and commands still needed.
+- **Leave out** everything from side objectives, such as Claude config, tooling or workflow changes: their decisions, tasks, progress and files. The result is in the file or commit they changed.
+- **Two exceptions, one line each:** an approval or limit from Alex that still applies, and a side task that isn't finished.
+- **Never include** secrets or message contents. Skip details of finished work that a plan or commit already holds.
+
 ## Code
 
 - Follow strict object-oriented design. Check that ported code follows it too.
