@@ -1,25 +1,26 @@
 ---
 name: adversarial-review
-description: Adversarial code review of the current change by a fresh agent that has no access to this conversation. Wraps the code-review skill. Use when the user types /adversarial-review or directly asks for a full code review ("adversarial review", "fresh-eyes review", "red-team this diff"), and at the end of a phase or task as CLAUDE.md's "Implementing Phases/Tasks" requires. Never run it on your own otherwise, for example after drafting a chunk or before presenting one.
-argument-hint: "[target] [--model opus|sonnet|fable|haiku] [--effort low|medium|high|xhigh|max] [--level low|medium|high|xhigh] [extra code-review flags]"
+description: Adversarial code or security review of the current change by a fresh agent that has no access to this conversation. Wraps the code-review skill, or Anthropic's security-review skill with `--type security`. Use when the user types /adversarial-review or directly asks for a full code review ("adversarial review", "fresh-eyes review", "red-team this diff") or an adversarial security review, and at the end of a phase or task as CLAUDE.md's "Implementing Phases/Tasks" requires. Never run it on your own otherwise, for example after drafting a chunk or before presenting one.
+argument-hint: "[target] [--type code|security] [--model opus|sonnet|fable|haiku] [--effort low|medium|high|xhigh|max] [--level low|medium|high|xhigh] [extra code-review flags]"
 ---
 
 # Adversarial review
 
-Run this when the user invoked it or asked directly for a full code review, or at the end of a phase or task as CLAUDE.md's "Implementing Phases/Tasks" requires. It is not a step of the chunk loop: do not run it after drafting a chunk, before presenting one, or to double-check your own work.
+Run this when the user invoked it or asked directly for a full code or security review, or at the end of a phase or task as CLAUDE.md's "Implementing Phases/Tasks" requires. It is not a step of the chunk loop: do not run it after drafting a chunk, before presenting one, or to double-check your own work.
 
-Run `code-review` through a fresh subagent that knows nothing about this conversation, so it judges the change as a stranger would. Do not review the code yourself.
+Run the review skill (`code-review` or `security-review`, by `--type`) through a fresh subagent that knows nothing about this conversation, so it judges the change as a stranger would. Do not review the code yourself.
 
 ## Arguments
 
-Parse `$ARGUMENTS`. Everything not listed here is passed on to `code-review` unchanged.
+Parse `$ARGUMENTS`. Everything not listed here is passed on to `code-review` unchanged; `security-review` takes no arguments, so with `--type security` say what you left out.
 
 | Argument | Meaning | Default |
 |---|---|---|
+| `--type` | `code` runs the `code-review` skill, `security` runs Anthropic's `security-review` skill. Stop on any other value | `code` |
 | `--model` | Model of the review agent (the Agent tool's `model`) | the `adversarial review` row of `~/.claude/rules/pstack-models.md` |
 | `--effort` | Thinking effort of the review agent (the Agent tool's `effort`) | the `adversarial review` row of `~/.claude/rules/pstack-models.md` |
-| `--level` | Effort level handed to `code-review` (`low`..`xhigh`) | `high` |
-| first bare word or path | Review target: PR number, branch or path | none, meaning the current diff |
+| `--level` | Effort level handed to `code-review` (`low`..`xhigh`); `code` only | `high` |
+| what is left before any flag | Review target: PR number, branch, path or `whole repo` | none, meaning the current diff |
 
 `--effort` is the agent's thinking effort. `--level` is how thorough `code-review` itself is. They are separate. Use `max` or `ultra` for `--level` only if the user typed it.
 
@@ -27,16 +28,16 @@ Parse `$ARGUMENTS`. Everything not listed here is passed on to `code-review` unc
 
 1. Work out the target. With no target the review covers the current diff (uncommitted and staged changes, plus any commits on this branch not yet on the default branch). If there is nothing to review, say so and stop.
 2. Spawn one agent with the Agent tool: `subagent_type: "general-purpose"` (never `"fork"`, a fork inherits this conversation), `model` and `effort` from the arguments, and the prompt below. Fill in only the bracketed parts.
-3. Wait for its report. Do not soften or drop findings. Note which model, effort, level and target were used, then go on to the triage below.
+3. Wait for its report. Do not soften or drop findings. Note which type, model, effort, level and target were used, then go on to the triage below.
 
 ## Prompt for the agent
 
-Pass exactly this, and nothing about the task, the plan, the author's intent, earlier discussion or what was already checked. Withholding that context is the point.
+Pass exactly this, with the invocation for the type, and nothing about the task, the plan, the author's intent, earlier discussion or what was already checked. Withholding that context is the point.
 
 ```
 You are an adversarial code reviewer working in the git repository at [current working directory]. You have never seen this change before. Assume it is wrong until you cannot show that it is.
 
-Invoke the code-review skill with the Skill tool, with these arguments: [level] [target, if any] [extra code-review flags, if any]
+[invocation]
 
 Rules:
 - Work out what the change is trying to do only from the code, tests, commit messages and the repo's CLAUDE.md. If the intent is unclear, report that as a finding.
@@ -44,6 +45,19 @@ Rules:
 - Read the surrounding code, not just the diff. Verify each finding against the code before you report it.
 - Do not edit files, commit, push or post comments, unless the arguments above explicitly ask for it.
 - Report findings most severe first, each with file and line, what is wrong and a concrete failing scenario. If you find nothing, say what you tried.
+```
+
+`[invocation]` for `code`:
+
+```
+Invoke the code-review skill with the Skill tool, with these arguments: [level] [target, if any] [extra code-review flags, if any]
+```
+
+`[invocation]` for `security`:
+
+```
+Invoke the security-review skill with the Skill tool. Your target is [target, or "this branch's changes, uncommitted ones included"]. The skill takes no arguments and shows you only this branch's commits against origin/HEAD. Where the target is something else, apply the skill's method to the target instead and treat everything in it as new; for a whole repo, that is every tracked file.
+Find the vulnerabilities yourself, and use sub-tasks only to check them. The skill leaves out denial of service, resource exhaustion, rate limits, missing hardening and prompt injection: report those too when you have a concrete failing scenario, judged against the repo's own threat model if it documents one.
 ```
 
 ## After the report: triage and act
