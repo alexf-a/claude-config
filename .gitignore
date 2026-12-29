@@ -6,6 +6,9 @@
 !/settings.json
 !/ruff.toml
 !/rules/
+!/agents/
+/agents/*
+!/agents/ops.md
 !/skills/
 /skills/*
 !/skills/adversarial-review/
