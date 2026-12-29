@@ -573,3 +573,4 @@ def test_peer_takes_model_and_effort_from_the_table(tmp_path, worktree, flags, r
         values = [args[i + 1] for i, a in enumerate(args) if a == flag]
         assert values == [default] + ([given[flag]] if flag in given else [])
     assert "--plan" not in args
+    assert ("--disallowedTools" in args) == worktree

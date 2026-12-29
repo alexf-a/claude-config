@@ -264,13 +264,17 @@ if [ -n "$main" ]; then
   fi
 fi
 
+# The peer already has its worktree: entering another one prompts, and a background session can't answer.
+deny=()
+[ -z "$worktree" ] || deny=(--disallowedTools EnterWorktree)
+
 cd "$dir"
 # Drop the caller's Claude session vars so an orchestrator-launched peer starts as its own session.
 for v in $(compgen -e); do
   if [[ $v == CLAUDE* ]]; then unset "$v"; fi
 done
 
-out=$(claude --bg -n "$name" ${dirs[@]+"${dirs[@]}"} "$@" -- "$briefing" 2>&1) ||
+out=$(claude --bg ${deny[@]+"${deny[@]}"} -n "$name" ${dirs[@]+"${dirs[@]}"} "$@" -- "$briefing" 2>&1) ||
   {
     printf '%s\n' "$out" >&2
     echo "peer: session failed to start${worktree:+; worktree left at $dir (clean up: git worktree remove \"$dir\")}" >&2
