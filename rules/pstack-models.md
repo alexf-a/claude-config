@@ -13,7 +13,7 @@ The one table of which Claude model and effort each task uses. `opus` and `sonne
 | implementing peer | sonnet | high |
 | research peer | opus | xhigh |
 | verify skill (end of a phase or task) | sonnet | xhigh |
-| adversarial review (the review agent) | opus | max |
+| adversarial review (the review agent) | opus | xhigh |
 | feature, refactoring | opus | xhigh |
 | bug-fix | opus | xhigh |
 | perf-issue | opus | xhigh |
