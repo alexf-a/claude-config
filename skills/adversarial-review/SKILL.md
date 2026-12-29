@@ -19,7 +19,7 @@ Parse `$ARGUMENTS`. Everything not listed here is passed on to `code-review` unc
 | `--type` | `code` runs the `code-review` skill, `security` runs Anthropic's `security-review` skill. Stop on any other value | `code` |
 | `--model` | Model of the review agent (the Agent tool's `model`) | the `adversarial review` row of `~/.claude/rules/pstack-models.md` (read the file: your context may hold an older copy) |
 | `--effort` | Thinking effort of the review agent (the Agent tool's `effort`) | the same row |
-| `--level` | Effort level handed to `code-review` (`low`..`xhigh`); `code` only | `xhigh` |
+| `--level` | Effort level handed to `code-review` (`low`..`xhigh`); `code` only | `high` |
 | what is left once the flags and their values are taken out | Review target: PR number, branch, path or `whole repo` | none, meaning the current diff |
 
 Use `max` for `--level` only if the user typed it. For `ultra`, tell the user to type `/code-review ultra`.
