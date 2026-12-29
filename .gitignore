@@ -10,6 +10,7 @@
 /agents/*
 !/agents/investigator.md
 !/agents/ops.md
+!/agents/verifier.md
 !/skills/
 /skills/*
 !/skills/adversarial-review/

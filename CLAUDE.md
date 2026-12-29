@@ -47,7 +47,7 @@ Follow this loop strictly:
 ### Implementing Phases/Tasks
 
 Implement the chunk workflow for each chunk until you complete the phase/task. At the end of each phase/task, apply the following 2 steps in sequence to the outputs of the last phase/task:
-1. Run the project's verify skill (e.g. `/verify-icloud-mcp`) with a subagent. Skip this step in a project without one, and say so.
+1. Have a subagent verify the work, and pass on to Alex any request to him in its report.
 2. Run the /adversarial-review skill.
 
 Address the findings from each step.
