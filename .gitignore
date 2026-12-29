@@ -8,6 +8,7 @@
 !/rules/
 !/agents/
 /agents/*
+!/agents/investigator.md
 !/agents/ops.md
 !/skills/
 /skills/*

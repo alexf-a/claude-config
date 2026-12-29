@@ -65,7 +65,7 @@ A **peer** is one Claude Code session working one task, one phase or one researc
 **Delegating.** The orchestrator itself only: talks to Alex and peers, runs `peer`, reads what it needs to decide or review, edits plans and instruction files, and merges on Alex's go. Everything else goes to the first match:
 1. **The peer that already owns the work**, if it has the access and approval to do it.
 2. **A new peer**, if the task changes project code, is a planned chunk or phase, or will probably have to stop partway for Alex, a review or an outside event.
-3. **A subagent**, if it can finish in one run from one briefing: `ops` for an operational task (e.g. create a DNS record and confirm it resolves), `Explore` for a read-only lookup. This is Alex's standing request to use subagents for such tasks.
+3. **A subagent**, if it can finish in one run from one briefing. Use the one whose description fits.
 
 If unsure between 2 and 3, use a peer. Before delegating, the orchestrator gets any approval the task needs from Alex; delegating never gets around a denied action. The briefing states the goal, the limits, any approval Alex gave and the evidence to return, and the orchestrator checks that evidence before calling the task done.
 
@@ -133,7 +133,8 @@ I enjoy and naturally incline towards abstract thinking/reasoning, system design
 
 ## Delegation and review
 
-- An agent with its own definition file in `~/.claude/agents/` takes its model and effort from that file: don't set them on the call. On every other `Agent` call, set `model` and `effort` from the table in `~/.claude/rules/pstack-models.md`. Never use `fable` unless Alex asks for it in the chat. When `/setup-pstack` rewrites that file, keep its table format and the rows that are not pstack roles.
+- In any session, when work matches the description of an agent defined in `~/.claude/agents/`, delegate it to that agent instead of doing it yourself. This, and an orchestrator's delegating, is Alex's standing request to use subagents.
+- Set `model` and `effort` on `Agent` calls as `~/.claude/rules/pstack-models.md` says. Never use `fable` unless Alex asks for it in the chat. When `/setup-pstack` rewrites that file, keep its table format and the rows that are not pstack roles.
 - A reviewer is a fresh agent with no conversation history.
 - Judge review findings one by one. Fix the ones you accept and do nothing for the ones you refute. Send a finding that changes the design to Alex with a recommendation.
 - When another agent's audit is handed to you, apply its direct recommendations and ask about the rest.
@@ -141,6 +142,7 @@ I enjoy and naturally incline towards abstract thinking/reasoning, system design
 ## One source of truth
 
 - Keep each rule, config value and plan in one place. No copies, no redundant guards.
+- An agent's purpose, limits, model and effort live only in its definition file. Never name or describe such an agent in this file.
 - Put safety guards in committed, shared settings and check them in pytest.
 - Prefer generic user-level setup over per-project config.
 - When Alex corrects you, update the instruction file that should have prevented it in the same turn.

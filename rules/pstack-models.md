@@ -1,6 +1,6 @@
 # Models and effort per task
 
-The one table of which Claude model and effort each task uses, except agents with a definition file in `~/.claude/agents/`, which set their own there and get no row here. `opus` and `sonnet` are model aliases; `settings.json` (`env`) pins the version each one runs. `peer` reads its three rows by name. Claude Code reads the main session and advisor only from `settings.json`, so change those two in both places (`bin/test_peer_state.py` checks they match). pstack reads its roles from this table: a role's row is its "line".
+The one table of which Claude model and effort each task uses, except agents with a definition file in `~/.claude/agents/`, which set their own there: give them no row here and set neither on the call. `opus` and `sonnet` are model aliases; `settings.json` (`env`) pins the version each one runs. `peer` reads its three rows by name. Claude Code reads the main session and advisor only from `settings.json`, so change those two in both places (`bin/test_peer_state.py` checks they match). pstack reads its roles from this table: a role's row is its "line".
 
 # defaults: 3
 # budget: large (xhigh)
