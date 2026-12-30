@@ -7,7 +7,7 @@ The one table of which Claude model and effort each task uses, except agents wit
 
 | Task / role | Model | Effort |
 |---|---|---|
-| main session (orchestrator or solo) | opus | high |
+| main session (orchestrator or solo) | opus | xhigh |
 | advisor | opus | - |
 | planning peer | opus | xhigh |
 | implementing peer | sonnet | high |
