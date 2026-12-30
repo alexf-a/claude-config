@@ -1,7 +1,7 @@
 ---
 name: adversarial-review
 description: Adversarial code or security review of the current change by a fresh agent that has no access to this conversation. Wraps the code-review skill, or Anthropic's security-review skill with `--type security`. Use when the user types /adversarial-review or directly asks for a full code review ("adversarial review", "fresh-eyes review", "red-team this diff") or an adversarial security review, and at the end of a phase or task as CLAUDE.md's "Implementing Phases/Tasks" or the approved plan requires. Never run it on your own otherwise, for example after drafting a chunk or before presenting one.
-argument-hint: "[target] [--type code|security] [--model opus|sonnet|fable|haiku] [--effort low|medium|high|xhigh|max] [--level low|medium|high|xhigh] [extra code-review flags]"
+argument-hint: "[target] [--type code|security] [--model opus|sonnet|fable|haiku] [--effort low|medium|high|xhigh|max] [--level low|medium|high|xhigh|max] [extra code-review flags]"
 ---
 
 # Adversarial review
@@ -19,10 +19,10 @@ Parse `$ARGUMENTS`. Everything not listed here is passed on to `code-review` unc
 | `--type` | `code` runs the `code-review` skill, `security` runs Anthropic's `security-review` skill. Stop on any other value | `code` |
 | `--model` | Model of the review agent (the Agent tool's `model`) | the `adversarial review` row of `~/.claude/rules/pstack-models.md` (read the file: your context may hold an older copy) |
 | `--effort` | Thinking effort of the review agent (the Agent tool's `effort`) | the same row |
-| `--level` | Effort level handed to `code-review` (`low`..`xhigh`); `code` only | `high` |
+| `--level` | Effort level handed to `code-review` (`low`..`max`); `code` only | `max` |
 | what is left once the flags and their values are taken out | Review target: PR number, branch, path or `whole repo` | none, meaning the current diff |
 
-Use `max` for `--level` only if the user typed it. For `ultra`, tell the user to type `/code-review ultra`.
+`max` is the default by Alex's choice, so it needs no further asking. For `ultra`, tell the user to type `/code-review ultra`.
 
 ## Steps
 

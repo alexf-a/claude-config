@@ -12,7 +12,7 @@ The one table of which Claude model and effort each task uses, except agents wit
 | planning peer | opus | xhigh |
 | implementing peer | sonnet | high |
 | research peer | opus | xhigh |
-| adversarial review (the review agent) | opus | xhigh |
+| adversarial review (the review agent) | opus | max |
 | feature, refactoring | opus | xhigh |
 | bug-fix | opus | xhigh |
 | perf-issue | opus | xhigh |
