@@ -85,7 +85,9 @@ Adopting a running peer that has no record (e.g. started before records existed)
   --reviewer and --approval as above.
 - It records the session's folder and, when that folder is a linked worktree,
   its branch. The session must be running, the only live one with its name (or
-  give its ID), and named as peer would name it.
+  give its ID), and named as peer would name it, unless it is a foreground
+  session without an orchestrator.
+- To record an orchestrator itself from another session, pass --orchestrator "".
 - The hooks apply at once; the peer is told who it is at its next start,
   resume, compaction or /clear.
 
@@ -99,7 +101,8 @@ Resuming everything, e.g. after a reboot (the /resume-peers skill runs this):
 - A foreground session has a record (…/_solo/<session id>.json) once it has started
   or adopted a peer or run peer state. /clear starts a new session without one and
   leaves the old conversation's record: delete it with peer state clear.
-- Any session with a record leaves the list with peer state done.
+- Any session with a record leaves the list with peer state done. One without an
+  orchestrator is back on it at its next prompt.
 
 Resuming one peer:
 - claude --bg --resume <full session id> (as claude agents --json --all prints

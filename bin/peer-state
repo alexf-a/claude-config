@@ -593,16 +593,25 @@ class OrchestratorDigest(Hook):
 
 
 class PeerWake(Hook):
-    """Hook 5: stamp the start of a peer's turn; note a message from the orchestrator."""
+    """Hook 5: stamp the start of a peer's turn; note a message from the orchestrator.
+
+    Without an orchestrator no Stop rule makes a session re-declare, so a prompt itself reopens a done one:
+    otherwise /resume-peers would silently leave out work picked up again.
+    """
 
     event = HookEvent.USER_PROMPT_SUBMIT
     SENDER = re.compile(r'<cross-session-message from="([^"]*)" from-name="([^"]*)"')
 
     def run(self, payload: dict[str, Any]) -> HookResult:
-        file = self.own(payload)
+        file = self.record(payload)
         if file is None:
             return ALLOW
         state = file.read()
+        if not file.orchestrator_id:
+            if state.status.type is StatusType.DONE:
+                state.declare(StatusType.WORKING, "picked up again", None)
+                file.write(state)
+            return ALLOW
         state.woken_at = now()
         orch = file.orchestrator_id
         for address, name in self.SENDER.findall(payload.get("prompt", "")):

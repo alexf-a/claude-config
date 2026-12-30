@@ -578,6 +578,22 @@ def test_a_done_orchestrator_is_working_again_once_it_starts_a_peer(store, foreg
     assert foreground.read().status.type is ps.StatusType.WORKING
 
 
+@pytest.mark.parametrize("kind", list(ps.SessionKind))
+def test_a_prompt_reopens_a_done_session_without_an_orchestrator(store, kind):
+    file = store.init(identity(kind=kind), session_id=PEER)
+    state = file.read()
+    state.declare(ps.StatusType.DONE, "x", None)
+    file.write(state)
+    wake(store)
+    assert file.read().status.type is ps.StatusType.WORKING
+
+
+def test_a_prompt_leaves_an_orchestrated_peer_done(store, peer):
+    declare(store, "done", "x")
+    wake(store)
+    assert peer.read().status.type is ps.StatusType.DONE  # the Stop hook makes it re-declare
+
+
 def test_adopt_records_the_kind_and_refuses_a_session_with_a_record(store):
     cli = ps.Cli(store, listing(FORE))
     assert cli.run(["adopt", FORE_NAME]) == 0  # spaces are fine: the record is keyed by the session ID
