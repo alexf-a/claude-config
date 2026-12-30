@@ -9,7 +9,8 @@ the folder is the index. It holds the peer's identity (folder, branch, reviewer,
 mode), the session ID that currently is the peer, and its declared state. Keyed by name,
 it outlives the session ID: a resumed copy or a /clear takes it over at SessionStart.
 A foreground session (an orchestrator, or any session Alex runs in a terminal) without an orchestrator of its
-own has a record too, _solo/<session ID>.json, from its first `peer` or `peer state` on; `resume` reads both kinds.
+own has a record too, _solo/<session ID>.json, from its first `peer`, `peer state` or `peer context add` on; `resume`
+reads both kinds.
 See "Multi-peer workflow" in ~/.claude/CLAUDE.md.
 
 Usage:
@@ -20,7 +21,10 @@ Usage:
     peer-state close   (used by peer close)
     peer-state adopt <session name or ID> [--orchestrator S] [--reviewer R] [--approval M]   (used by peer adopt)
     peer-state resume [--tabs <session name or ID>...]   (used by peer resume)
+    peer-state context add <file>... [--peer <name>...]   (used by peer context)
+    peer-state context <clear|show> [--peer <name>...]
     peer-state init <name> --dir D [--orchestrator ID] [--branch B] [--reviewer R] [--approval M]
+                    [--context FILE]...
     peer-state hook <SessionStart|UserPromptSubmit|Stop|PreToolUse|PostToolUse>  (hook input on stdin)
 """
 
@@ -132,6 +136,98 @@ class ApprovalMode(StrEnum):
                 return "both (your reviewing agent reviews each chunk, then Alex approves it)"
 
 
+class ContextAction(StrEnum):
+    """What `peer context` does to a session's list of context files."""
+
+    ADD = "add"
+    CLEAR = "clear"
+    SHOW = "show"
+
+
+@dataclass(frozen=True)
+class ContextFiles:
+    """The files whose current text a session is given at every start, resume, compaction and /clear."""
+
+    paths: list[str]
+
+    # Claude Code replaces hook context over 10,000 characters with a preview; the rest is for the identity text.
+    CAP: ClassVar[int] = 8000
+    INTRO: ClassVar[str] = (
+        "peer-state: Enduring context for this session, from the files `peer context show` lists. Keep to it throughout."
+    )
+    HEADER: ClassVar[str] = "--- {path} ---"
+    CUT: ClassVar[str] = "[peer-state warning: {path} is cut off here, over the size cap; read the file for the rest]"
+    MISSING: ClassVar[str] = "[peer-state warning: context file {path} is missing or not readable text]"
+
+    @property
+    def room(self) -> int:
+        """The characters left for the files' own text once every label and possible warning is counted."""
+        labels = sum(len(line.format(path=p)) + 2 for p in self.paths for line in (self.HEADER, self.CUT))
+        return self.CAP - len(self.INTRO) - labels
+
+    def after(self, action: ContextAction, files: list[str]) -> ContextFiles:
+        """The list once an action is applied.
+
+        Raises:
+            ValueError: when a file is not readable text, or the files together exceed the cap.
+        """
+        match action:
+            case ContextAction.ADD:
+                return self.adding(files)
+            case ContextAction.CLEAR:
+                return ContextFiles([])
+            case ContextAction.SHOW:
+                return self
+
+    def adding(self, files: list[str]) -> ContextFiles:
+        """The list with these files at its end, without duplicates.
+
+        Raises:
+            ValueError: when a file is not readable text, or the files together exceed the cap.
+        """
+        new = ContextFiles(list(dict.fromkeys([*self.paths, *(str(Path(f).resolve()) for f in files)])))
+        size = 0
+        for path in new.paths:
+            try:
+                size += len(self.read(path))
+            except (OSError, ValueError) as e:
+                raise ValueError(f"not a readable text file: {path}") from e
+        if size > new.room:
+            raise ValueError(
+                f"context files too large: a session's files may hold {self.CAP:,} characters together, labels "
+                f"included, which leaves {max(new.room, 0):,} for the text of these {len(new.paths)}"
+            )
+        return new
+
+    def text(self) -> str:
+        """What the session is given; never longer than the cap, whatever happened to the files since."""
+        parts, room = [self.INTRO], self.room
+        for path in self.paths:
+            try:
+                content = self.read(path)
+            except (OSError, ValueError):
+                parts.append(self.MISSING.format(path=path))
+                continue
+            parts += [self.HEADER.format(path=path), content[:room]]
+            if len(content) > room:
+                parts.append(self.CUT.format(path=path))
+            room -= min(len(content), room)
+        return "\n".join(parts)
+
+    @classmethod
+    def read(cls, path: str) -> str:
+        """A file's text, up to just over the cap.
+
+        Raises:
+            OSError: when it can't be read.
+            ValueError: when it is not a regular file (reading a pipe would hang) or not UTF-8 text.
+        """
+        if not Path(path).is_file():
+            raise ValueError("not a regular file")
+        with open(path, encoding="utf-8") as f:
+            return f.read(cls.CAP + 1)
+
+
 @dataclass
 class Identity:
     """Who a peer is: fixed by `peer` at launch."""
@@ -176,6 +272,7 @@ class PeerState:
     escalated: bool = False
     reply_owed: bool = False
     last_refusal: str | None = None  # the Stop hook's last refusal, for its loop guard
+    context: list[str] = field(default_factory=list)  # absolute paths of its ContextFiles
 
     @classmethod
     def start(cls, peer: Identity) -> PeerState:
@@ -277,7 +374,9 @@ class StateStore:
             return []
         return [StateFile(p) for p in sorted((self.root / orchestrator_id).glob("*.json"))]
 
-    def init(self, peer: Identity, orchestrator_id: str = "", session_id: str = "") -> StateFile:
+    def init(
+        self, peer: Identity, orchestrator_id: str = "", session_id: str = "", context: ContextFiles | None = None
+    ) -> StateFile:
         """Create a peer's record: before its session starts, which claims it at SessionStart, or claimed already.
 
         Raises:
@@ -295,11 +394,12 @@ class StateStore:
         file = StateFile(self.root / (orchestrator_id or SOLO) / f"{key}.json")
         state = PeerState.start(peer)
         state.session_id = session_id
+        state.context = context.paths if context else []
         file.write(state)
         return file
 
-    def clear(self, key: str) -> StateFile:
-        """Delete a peer's record (by name, or by its session ID or a unique prefix), and its folder once empty.
+    def find(self, key: str) -> StateFile:
+        """The one record with this peer name, session ID or prefix of a session ID.
 
         Raises:
             LookupError: when no record or more than one matches.
@@ -310,7 +410,15 @@ class StateStore:
             matches = [f for f in self.all() if key and self.session_of(f).startswith(key)]
         if len(matches) != 1:
             raise LookupError(f"{len(matches)} records match {key!r}")
-        file = matches[0]
+        return matches[0]
+
+    def clear(self, key: str) -> StateFile:
+        """Delete the record `find` gives, and its folder once empty.
+
+        Raises:
+            LookupError: when no record or more than one matches.
+        """
+        file = self.find(key)
         file.path.unlink()
         try:
             file.path.parent.rmdir()
@@ -547,6 +655,17 @@ class PeerIdentity(Hook):
                 )
 
 
+class GiveContext(Hook):
+    """Hook 0d: give the session the current text of its context files."""
+
+    event = HookEvent.SESSION_START
+
+    def run(self, payload: dict[str, Any]) -> HookResult:
+        file = self.record(payload)
+        paths = file.read().context if file else []
+        return HookResult(context=ContextFiles(paths).text()) if paths else ALLOW
+
+
 class OrchestratorDigest(Hook):
     """Hook 1: show the orchestrator its peers that need attention."""
 
@@ -737,6 +856,7 @@ ALL_HOOKS: tuple[type[Hook], ...] = (  # order matters: a session claims its rec
     ExportOwnId,
     ClaimRecord,
     PeerIdentity,
+    GiveContext,
     OrchestratorDigest,
     PeerWake,
     StopGuard,
@@ -913,6 +1033,14 @@ class Cli:
         i.add_argument("--branch", default="")
         i.add_argument("--reviewer", default=Reviewer.ADVISOR)
         i.add_argument("--approval", type=ApprovalMode, choices=list(ApprovalMode), default=ApprovalMode.BOTH)
+        i.add_argument("--context", action="append", default=[], metavar="FILE")
+        c = sub.add_parser("context", help="the files a session is always given (used by peer context)")
+        actions = c.add_subparsers(dest="action", required=True)
+        for action in ContextAction:
+            x = actions.add_parser(action)
+            if action is ContextAction.ADD:
+                x.add_argument("files", nargs="+", metavar="file")
+            x.add_argument("--peer", nargs="+", action="extend", default=[], help="name, or session ID prefix")
         r = sub.add_parser("resume", help="resume the sessions that are neither done nor running (used by peer resume)")
         r.add_argument("--tabs", nargs="+", metavar="SESSION", help="write the VS Code task for these instead")
         sub.add_parser("hook", help="run a Claude Code hook (input on stdin)").add_argument("event", type=HookEvent)
@@ -943,11 +1071,14 @@ class Cli:
             case "init":
                 peer = Identity(args.name, args.dir, args.branch, args.reviewer, args.approval)
                 try:
-                    print(self.store.init(peer, args.orchestrator).path)
+                    context = ContextFiles([]).adding(args.context)
+                    print(self.store.init(peer, args.orchestrator, context=context).path)
                 except (ValueError, FileExistsError) as e:
                     print(f"peer-state: {e}", file=sys.stderr)
                     return 1
                 self.note_orchestrator(args.orchestrator, args.name)
+            case "context":
+                return self.context(ContextAction(args.action), getattr(args, "files", []), args.peer)
             case "resume":
                 return self.resume(args.tabs)
             case "hook":
@@ -979,6 +1110,48 @@ class Cli:
         file.write(state)
         print(f"approval mode: {state.peer.approval.text}; reviewing agent: {state.peer.reviewer}")
         return 0
+
+    def context(self, action: ContextAction, files: list[str], peers: list[str]) -> int:
+        """Change or show the context files of the calling session, or of the peers named; all of them or none."""
+        try:
+            targets = [self.managed(key) for key in peers] or [self.calling(action)]
+            results = [ContextFiles(f.read().context).after(action, files) for f in targets]
+        except (ValueError, LookupError, OSError) as e:
+            print(f"peer-state: {e}", file=sys.stderr)
+            return 1
+        for file, result in zip(targets, results):
+            state = file.read()  # again: a running peer's hooks write this file too
+            if state.context != result.paths:
+                state.context = result.paths
+                file.write(state)
+            print("\n- ".join([f"{state.peer.name}: {len(result.paths)} context file(s)", *result.paths]))
+        if action is not ContextAction.SHOW:
+            print("Takes effect at the session's next start, resume, compaction or /clear.")
+        return 0
+
+    def calling(self, action: ContextAction) -> StateFile:
+        """The calling session's record; adding creates one for a foreground session without it.
+
+        Raises:
+            LookupError: when it has none.
+        """
+        own = own_session_id()
+        file = self.recorded(own) if action is ContextAction.ADD else self.store.own(own)
+        if file is None:
+            raise LookupError("this session has no record; name a peer with --peer")
+        return file
+
+    def managed(self, key: str) -> StateFile:
+        """The record of a peer whose context the caller may set: its orchestrator, itself, or a plain shell.
+
+        Raises:
+            LookupError: when no record or more than one matches.
+            PermissionError: when the caller is another session.
+        """
+        file, caller = self.store.find(key), own_session_id()
+        if caller and caller not in (file.orchestrator_id, self.store.session_of(file)):
+            raise PermissionError(f"only {file.name}'s orchestrator, or a plain shell, may use --peer {key}")
+        return file
 
     def adopt(self, key: str, orchestrator: str, reviewer: str, approval: ApprovalMode) -> int:
         """Create the record of a running session that has none, claimed by it at once so the hooks apply now."""

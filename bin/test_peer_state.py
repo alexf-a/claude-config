@@ -687,6 +687,124 @@ def test_tabs_refuse_an_unknown_session_or_a_file_with_comments(store, foregroun
     assert path.read_text() == text
 
 
+# --- context files -----------------------------------------------------------
+
+
+@pytest.fixture
+def principles(tmp_path):
+    path = tmp_path / "principles.md"
+    path.write_text("Eliminate friction.\n")
+    return path
+
+
+def context(store, *args, caller=PEER):
+    """`peer context` run by a session, or by a plain shell when `caller` is empty."""
+    with pytest.MonkeyPatch.context() as m:
+        m.setenv(ps.OWN_ID_VAR, caller)
+        m.delenv(ps.CODE_ID_VAR, raising=False)
+        return ps.Cli(store, listing(FORE)).run(["context", *map(str, args)])
+
+
+def test_context_add_show_clear(store, peer, principles, tmp_path, monkeypatch, capsys):
+    other = tmp_path / "other.md"
+    other.write_text("x")
+    monkeypatch.chdir(tmp_path)
+    before = peer.read()
+    assert context(store, "add", "principles.md") == 0
+    assert context(store, "add", other, principles) == 0  # no duplicate; order kept
+    before.context = [str(principles), str(other)]
+    assert peer.read() == before  # nothing else in the record changed
+    capsys.readouterr()
+    assert context(store, "show") == 0
+    assert capsys.readouterr().out == f"{NAME}: 2 context file(s)\n- {principles}\n- {other}\n"
+    assert context(store, "clear") == 0
+    assert peer.read().context == []
+
+
+def test_context_add_records_a_foreground_session(store, principles):
+    assert context(store, "show", caller=FORE) == 1 and store.all() == []
+    assert context(store, "add", principles, caller=FORE) == 0
+    assert store.own(FORE).read().context == [str(principles)]
+    given = start(store, session=FORE, source="compact", title=FORE_NAME).context
+    assert f'foreground session "{FORE_NAME}"' in given and "Eliminate friction." in given
+    assert context(store, "add", principles, caller="") == 1  # a plain shell must name a peer
+
+
+def test_context_peer_is_for_its_orchestrator_or_a_plain_shell(store, peer, principles, capsys):
+    sibling = store.init(identity(name="sibling"), ORCH, COPY)
+    both = ("--peer", NAME, "--peer", COPY[:8])
+    assert context(store, "add", principles, *both, caller=ORCH) == 0
+    assert peer.read().context == sibling.read().context == [str(principles)]
+    assert context(store, "clear", "--peer", NAME, "sibling", caller="") == 0
+    assert peer.read().context == sibling.read().context == []
+    assert context(store, "add", principles, "--peer", NAME) == 0  # itself
+    for action in (["add", principles], ["clear"], ["show"]):
+        assert context(store, *action, *both) == 1  # its own list is not changed either
+        assert "only sibling's orchestrator" in capsys.readouterr().err
+    assert (peer.read().context, sibling.read().context) == ([str(principles)], [])
+    assert context(store, "show", "--peer", "nobody", caller="") == 1
+
+
+def test_context_add_refuses_what_is_not_a_readable_text_file(store, peer, principles, tmp_path):
+    (tmp_path / "binary").write_bytes(b"\xff\xfe\x00")
+    os.mkfifo(tmp_path / "pipe")
+    for bad in ("missing", "binary", "pipe", "."):
+        assert context(store, "add", principles, tmp_path / bad) == 1
+    assert peer.read().context == []
+
+
+def test_context_cap_covers_all_files_and_labels(store, peer, tmp_path, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    room = ps.ContextFiles([str(a), str(b)]).room
+    a.write_text("a" * (room - 10))
+    b.write_text("b" * 11)
+    assert context(store, "add", a) == 0
+    assert context(store, "add", b) == 1
+    assert "too large" in capsys.readouterr().err and peer.read().context == [str(a)]
+    b.write_text("b" * 10)
+    assert context(store, "add", b) == 0
+    text = ps.ContextFiles(peer.read().context).text()
+    assert "warning" not in text and len(text) <= ps.ContextFiles.CAP
+
+
+@pytest.mark.parametrize("source", ["startup", "resume", "compact", "clear"])
+def test_hook_gives_the_current_text_after_the_unchanged_identity(store, peer, principles, source):
+    plain = start(store, source=source).context
+    context(store, "add", principles)
+    principles.write_text("Win on UX.")
+    given = start(store, source=source).context
+    assert given == f"{plain}\n{ps.ContextFiles.INTRO}\n--- {principles} ---\nWin on UX."
+
+
+def test_hook_warns_about_missing_and_oversized_files(store, peer, tmp_path):
+    files = [tmp_path / name for name in ("gone", "grown", "starved", "binary")]
+    for file in files:
+        file.write_text("small")
+    assert context(store, "add", *files) == 0
+    files[0].unlink()
+    files[1].write_text("g" * 50_000)
+    files[3].write_bytes(b"\xff")
+    given = start(store).context
+    assert f'peer session "{NAME}"' in given
+    assert f"{files[0]} is missing" in given and f"{files[3]} is missing or not readable" in given
+    assert f"{files[1]} is cut off here" in given and f"{files[2]} is cut off here" in given
+    assert len(given) < 10_000 and len(ps.ContextFiles(peer.read().context).text()) <= ps.ContextFiles.CAP
+
+
+def test_a_record_without_context_files_loads_and_is_told_the_same(store, peer):
+    told = start(store).context
+    data = json.loads(peer.path.read_text())
+    del data["context"]
+    peer.path.write_text(json.dumps(data))
+    assert peer.read().context == [] and start(store).context == told
+    assert ps.ContextFiles.INTRO not in told
+
+
+def test_init_refuses_a_bad_context_file_before_writing_a_record(store, tmp_path):
+    assert ps.Cli(store).run(["init", NAME, "--dir", "/w", f"--context={tmp_path / 'missing'}"]) == 1
+    assert store.all() == []
+
+
 # --- models table ------------------------------------------------------------
 
 CONFIG = Path(__file__).parents[1]
@@ -720,7 +838,7 @@ def test_settings_match_the_table():
         (True, ["--model", "haiku", "--effort", "low"], "implementing peer"),
     ],
 )
-def test_peer_takes_model_and_effort_from_the_table(tmp_path, worktree, flags, role):
+def test_peer_start_takes_model_effort_and_context(tmp_path, worktree, flags, role):
     real_home = Path.home()
     stubs, repo_dir, argv = tmp_path / "stubs", tmp_path / "repo", tmp_path / "argv"
     stubs.mkdir()
@@ -737,7 +855,9 @@ def test_peer_takes_model_and_effort_from_the_table(tmp_path, worktree, flags, r
     git = ["git", "-C", str(repo_dir), "-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "i"], check=True, env=env)
     target = ["x"] if worktree else ["--no-worktree", "x"]
-    command = [str(CONFIG / "bin/peer"), *target, "brief", *flags]
+    for name in ("a.md", "b c.md"):
+        (repo_dir / name).write_text("x")
+    command = [str(CONFIG / "bin/peer"), *target, "brief", *flags, "--context", "a.md", "--context", "b c.md"]
     subprocess.run(command, cwd=repo_dir, check=True, env=env, capture_output=True)
     args = argv.read_text().splitlines()
     model, effort = models_table()[role]
@@ -745,7 +865,9 @@ def test_peer_takes_model_and_effort_from_the_table(tmp_path, worktree, flags, r
     for flag, default in (("--model", model), ("--effort", effort)):  # claude takes the last one
         values = [args[i + 1] for i, a in enumerate(args) if a == flag]
         assert values == [default] + ([given[flag]] if flag in given else [])
-    assert "--plan" not in args
+    assert "--plan" not in args and not any("context" in a or ".md" in a for a in args)
+    [record] = ps.StateStore(tmp_path / ".claude/peer-state").all()
+    assert record.read().context == [str(repo_dir.resolve() / name) for name in ("a.md", "b c.md")]
     assert ("--disallowedTools" in args) == worktree
 
 

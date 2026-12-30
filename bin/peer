@@ -12,6 +12,8 @@ usage: peer <branch> "<briefing>" [flags...]
        peer state reviewer <advisor|orchestrator|session name>
        peer state clear <peer name, or its session ID or a prefix of it>
        peer adopt <session name or ID> [--orchestrator <session>] [--reviewer <who>] [--approval <mode>]
+       peer context add <file>... [--peer <peer name or session ID>...]
+       peer context <clear|show> [--peer <peer name or session ID>...]
        peer close
        peer resume [--tabs <session name or ID>...]
        peer --help
@@ -40,9 +42,10 @@ Flags after the briefing go to `claude` as-is, except:
                       orchestrator (the calling session), or another session's
                       name or ID (as in claude agents).
   --approval <mode>   alex, agent, or both (the default).
+  --context <file>    a context file for the peer (see Context files); repeatable.
 The briefing names neither the reviewer nor the approval mode.
 e.g. peer fix/x "$(cat brief.md)" --reviewer orchestrator
-     peer x-plan "$(cat brief.md)" --plan
+     peer x-plan "$(cat brief.md)" --plan --context docs/principles.md
 
 What it does:
 - Fetches origin, then creates ../<repo>.worktrees/<branch> (slashes in the branch
@@ -92,6 +95,21 @@ Adopting a running peer that has no record (e.g. started before records existed)
 - The hooks apply at once; the peer is told who it is at its next start,
   resume, compaction or /clear.
 
+Context files: text a session always has, e.g. a product's guiding principles:
+- Each session's record lists files. A hook gives the session their current text at
+  every start, resume, compaction and /clear, so an edit to a file reaches it at the
+  next of these, and so does a change to the list. Many sessions may list one file; a
+  peer does not inherit its orchestrator's list.
+- peer <branch> "<briefing>" --context <file> sets the list from the first turn.
+- peer context add <file>... adds files to the end of the calling session's list, clear
+  empties it, show prints it. --peer <peer>... (after the files) does so for those
+  peers instead: only their orchestrator, or a plain shell, may.
+- Files must be readable UTF-8 text, 8,000 characters in total per session including a
+  label for each: Claude Code shows only a preview of hook text over 10,000. A file that
+  is gone later, or has outgrown the cap, is replaced or cut off with a warning.
+- /clear in a foreground session without an orchestrator starts a session without a
+  record (see below), so add its files again. A background peer keeps its list.
+
 Resuming everything, e.g. after a reboot (the /resume-peers skill runs this):
 - peer resume starts, in the background, every background peer whose record is not
   done and that isn't running, and tells it to carry on. It then lists the
@@ -100,7 +118,7 @@ Resuming everything, e.g. after a reboot (the /resume-peers skill runs this):
   opens each named foreground session in its own terminal tab of the window it is
   run from (Tasks: Run Task). It replaces the task's previous list.
 - A foreground session has a record (…/_solo/<session id>.json) once it has started
-  or adopted a peer or run peer state. /clear starts a new session without one and
+  or adopted a peer or run peer state or peer context add. /clear starts a new session without one and
   leaves the old conversation's record: delete it with peer state clear.
 - Any session with a record leaves the list with peer state done. One without an
   orchestrator is back on it at its next prompt.
@@ -152,9 +170,7 @@ if [ "${1-}" = state ]; then
   case "${1-}" in clear | approval | reviewer) exec "$here/peer-state" "$@" ;; esac
   exec "$here/peer-state" set "$@"
 fi
-if [ "${1-}" = resume ] || [ "${1-}" = close ]; then
-  exec "$here/peer-state" "$@"
-fi
+case "${1-}" in resume | close | context) exec "$here/peer-state" "$@" ;; esac
 worktree=1
 if [ "${1-}" = --no-worktree ]; then
   worktree=""
@@ -166,13 +182,14 @@ if [ $# -lt 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
 fi
 branch=$1 # with --no-worktree, only a name
 briefing=$2
-shift 2 # the rest go to claude as-is, except --plan, --advisor, --reviewer and --approval
+shift 2 # the rest go to claude as-is, except --plan, --advisor, --reviewer, --approval and --context
 
 # --advisor <model> has no claude flag: it is the advisorModel setting.
 # shortcut: don't combine with your own --settings; merge into one JSON if both are needed.
 args=()
 reviewer=advisor
 approval=both
+context=()
 plan=""
 while [ $# -gt 0 ]; do
   if [ "$1" = --plan ]; then
@@ -189,6 +206,10 @@ while [ $# -gt 0 ]; do
   elif [ "$1" = --approval ]; then
     [ $# -ge 2 ] || { echo "peer: --approval needs alex, agent or both" >&2; exit 2; }
     approval=$2
+    shift 2
+  elif [ "$1" = --context ]; then
+    [ $# -ge 2 ] && [ -n "$2" ] || { echo "peer: --context needs a file" >&2; exit 2; }
+    context+=("--context=$2")
     shift 2
   else
     args+=("$1")
@@ -240,7 +261,7 @@ fi
 
 # The record comes first: it refuses a name in use, and the session claims it at its SessionStart.
 "$here/peer-state" init "$name" --dir "$dir" --orchestrator "$orch" ${worktree:+--branch "$branch"} \
-  --reviewer "$reviewer" --approval "$approval" >/dev/null || exit 1
+  --reviewer "$reviewer" --approval "$approval" ${context[@]+"${context[@]}"} >/dev/null || exit 1
 trap '"$here/peer-state" clear "$name" >/dev/null 2>&1' EXIT # until the session starts
 
 cfg=~/.claude.json
