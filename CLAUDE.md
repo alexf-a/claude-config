@@ -142,6 +142,7 @@ I enjoy and naturally incline towards abstract thinking/reasoning, system design
 ## One source of truth
 
 - Keep each rule, config value and plan in one place. No copies, no redundant guards.
+- When a project has a ticket tracker, it is the only place for tasks: what is to do, its status, and what waits on whom, Alex included. Plan files hold design, decisions and chunk definitions and refer to tickets by id; they never list tasks or their status.
 - An agent's purpose, limits, model and effort live only in its definition file. Never name or describe such an agent in this file.
 - Put safety guards in committed, shared settings and check them in pytest.
 - Prefer generic user-level setup over per-project config.
