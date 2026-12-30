@@ -8,6 +8,8 @@ A peer's record lives at ~/.claude/peer-state/<orchestrator_id or _solo>/<peer n
 the folder is the index. It holds the peer's identity (folder, branch, reviewer, approval
 mode), the session ID that currently is the peer, and its declared state. Keyed by name,
 it outlives the session ID: a resumed copy or a /clear takes it over at SessionStart.
+A foreground session (an orchestrator, or any session Alex runs in a terminal) without an orchestrator of its
+own has a record too, _solo/<session ID>.json, from its first `peer` or `peer state` on; `resume` reads both kinds.
 See "Multi-peer workflow" in ~/.claude/CLAUDE.md.
 
 Usage:
@@ -16,6 +18,7 @@ Usage:
     peer-state reviewer <advisor|orchestrator|session name>   (when Alex changes its reviewing agent)
     peer-state clear <peer name, or its session ID or a prefix of it>
     peer-state adopt <session name or ID> [--orchestrator S] [--reviewer R] [--approval M]   (used by peer adopt)
+    peer-state resume [--tabs <session name or ID>...]   (used by peer resume)
     peer-state init <name> --dir D [--orchestrator ID] [--branch B] [--reviewer R] [--approval M]
     peer-state hook <SessionStart|UserPromptSubmit|Stop|PreToolUse|PostToolUse>  (hook input on stdin)
 """
@@ -30,11 +33,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from collections.abc import Callable
 from typing import Any, ClassVar
 
 ROOT = Path.home() / ".claude" / "peer-state"
@@ -44,7 +47,9 @@ CODE_ID_VAR = "CLAUDE_CODE_SESSION_ID"
 STALE_MINUTES = 120  # a working or waiting peer with no state update for this long is shown as stale
 SESSION_ID = re.compile(r"[\w-]+")  # no path separators or dots: IDs become glob patterns and file names
 PEER_NAME = re.compile(r"\w[\w.-]*")  # `peer` builds it from a folder and a branch; no separators or glob characters
-SOLO = "_solo"  # the folder of peers started from a plain shell, with no orchestrator
+SOLO = "_solo"  # the folder of sessions with no orchestrator: orchestrators, and peers started from a plain shell
+# shortcut: the default profile of VS Code on macOS; make it a flag when another machine or profile needs it.
+VSCODE_TASKS = Path.home() / "Library/Application Support/Code/User/tasks.json"
 
 
 def own_session_id() -> str:
@@ -55,6 +60,32 @@ def own_session_id() -> str:
 def now() -> str:
     """Current UTC time, ISO 8601 with microseconds (same-second events must order)."""
     return datetime.now(UTC).isoformat()
+
+
+def claude_path() -> str:
+    """The claude executable; hooks and VS Code may run without Homebrew on their PATH."""
+    return shutil.which("claude") or "/opt/homebrew/bin/claude"
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """Write a temporary file in the same folder, then rename it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+class SessionKind(StrEnum):
+    """Where a session runs, which decides how it is resumed."""
+
+    BACKGROUND = "background"
+    FOREGROUND = "foreground"  # in a terminal tab of Alex's
+
+    @classmethod
+    def of(cls, row: dict[str, Any]) -> SessionKind:
+        """The kind of a session listed by `claude agents --json`."""
+        return cls.FOREGROUND if row.get("kind") == "interactive" else cls.BACKGROUND
 
 
 class StatusType(StrEnum):
@@ -108,6 +139,7 @@ class Identity:
     branch: str = ""  # empty: no worktree; the peer works in a folder others use too
     reviewer: str = Reviewer.ADVISOR  # a Reviewer, or the name of a reviewing session
     approval: ApprovalMode = ApprovalMode.BOTH
+    kind: SessionKind = SessionKind.BACKGROUND
 
     @staticmethod
     def branch_in(directory: str) -> str:
@@ -154,11 +186,12 @@ class PeerState:
         """Parse a record.
 
         Raises:
-            ValueError: on an unknown status type or approval mode, or malformed JSON.
+            ValueError: on an unknown status type, approval mode or session kind, or malformed JSON.
         """
         data = json.loads(text)
         status, peer = data.pop("status"), data.pop("peer")
         peer["approval"] = ApprovalMode(peer["approval"])
+        peer["kind"] = SessionKind(peer.get("kind", SessionKind.BACKGROUND))  # older records have none
         return cls(Identity(**peer), Status(StatusType(status["type"]), status["description"]), **data)
 
     def to_json(self) -> str:
@@ -202,12 +235,8 @@ class StateFile:
         return PeerState.from_json(self.path.read_text())
 
     def write(self, state: PeerState) -> None:
-        """Write atomically: a temporary file in the same folder, then rename."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".tmp-")
-        with os.fdopen(fd, "w") as f:
-            f.write(state.to_json())
-        os.replace(tmp, self.path)
+        """Save the state."""
+        write_atomically(self.path, state.to_json())
 
 
 class StateStore:
@@ -251,14 +280,17 @@ class StateStore:
 
         Raises:
             ValueError: when the name or a session ID is malformed.
-            FileExistsError: when a peer with this name already has a record.
+            FileExistsError: when a peer with this name, or this session, already has a record.
         """
+        # A foreground session's name is free text and need not be unique, and its peers know it by ID.
+        by_id = peer.kind is SessionKind.FOREGROUND and not orchestrator_id
+        key = session_id if by_id else peer.name
         ids_ok = all(not s or SESSION_ID.fullmatch(s) for s in (orchestrator_id, session_id))
-        if not (PEER_NAME.fullmatch(peer.name) and ids_ok):
-            raise ValueError(f"not a peer name or session ID: {peer.name!r}, {orchestrator_id!r}, {session_id!r}")
-        if (taken := self.named(peer.name)) is not None:
-            raise FileExistsError(f"a peer named {peer.name!r} already has a record: {taken.path}")
-        file = StateFile(self.root / (orchestrator_id or SOLO) / f"{peer.name}.json")
+        if not (PEER_NAME.fullmatch(key) and ids_ok):
+            raise ValueError(f"not a peer name or session ID: {key!r}, {orchestrator_id!r}, {session_id!r}")
+        if (taken := self.named(key) or self.own(session_id)) is not None:
+            raise FileExistsError(f"{key!r} already has a record: {taken.path}")
+        file = StateFile(self.root / (orchestrator_id or SOLO) / f"{key}.json")
         state = PeerState.start(peer)
         state.session_id = session_id
         file.write(state)
@@ -301,8 +333,8 @@ class Sessions:
             RuntimeError: when the listing fails; the hook then fails open rather than call every peer gone.
         """
         if self._rows is None:
-            claude = shutil.which("claude") or "/opt/homebrew/bin/claude"
-            out = subprocess.run([claude, "agents", "--json"], check=False, capture_output=True, text=True, timeout=10)
+            command = [claude_path(), "agents", "--json"]
+            out = subprocess.run(command, check=False, capture_output=True, text=True, timeout=10)
             if out.returncode != 0:
                 raise RuntimeError(f"claude agents --json exited {out.returncode}")
             self._rows = json.loads(out.stdout)
@@ -466,12 +498,20 @@ class PeerIdentity(Hook):
     """Hook 0c: tell the peer who it is at every start, resume, compaction and /clear."""
 
     event = HookEvent.SESSION_START
+    DONE_RULE = (
+        'When your work is finished, run `peer state done "<what is done>"`: until then /resume-peers resumes you.'
+    )
 
     def run(self, payload: dict[str, Any]) -> HookResult:
         file = self.record(payload)
         if file is None:
             return ALLOW
         peer, orch = file.read().peer, file.orchestrator_id
+        if peer.kind is SessionKind.FOREGROUND and not orch:
+            return HookResult(
+                context=f'peer-state: You are foreground session "{peer.name}" in Alex\'s multi-peer workflow '
+                f"(~/.claude/CLAUDE.md). {self.DONE_RULE}"
+            )
         lines = [f'You are peer session "{peer.name}" in Alex\'s multi-peer workflow (~/.claude/CLAUDE.md).']
         if peer.branch:
             lines.append(f"Branch: {peer.branch}. Worktree: {peer.directory}.")
@@ -486,7 +526,7 @@ class PeerIdentity(Hook):
                 "Alex's approval. Declare your state with `peer state` at every change."
             )
         else:
-            lines.append("You have no orchestrator: report in your own session.")
+            lines.append(f"You have no orchestrator: report in your own session. {self.DONE_RULE}")
         lines.append(f"Approval mode: {peer.approval.text}.")
         lines.append(f"Your reviewing agent, where your approval mode uses one, is {self.reviewer(peer, orch)}.")
         return HookResult(context="peer-state: " + " ".join(lines))
@@ -721,6 +761,115 @@ def run_hook(event: HookEvent, payload: dict[str, Any], store: StateStore, sessi
     return HookResult.merge(results)
 
 
+class VSCodeTasks:
+    """VS Code's user-level tasks file: one task that opens every chosen session in its own terminal tab.
+
+    User level, so it runs from any window and touches no repo.
+    """
+
+    LABEL = "Resume Peers"
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def write(self, sessions: list[PeerState]) -> None:
+        """Replace the task and its children; every other task in the file stays.
+
+        Raises:
+            ValueError: when the file is not plain JSON (VS Code allows comments, which a rewrite would lose).
+        """
+        data: dict[str, Any] = {"version": "2.0.0"}
+        if self.path.exists():
+            try:
+                data = json.loads(self.path.read_text())
+            except ValueError as e:
+                raise ValueError(f"{self.path} is not plain JSON, so it was left alone: {e}") from e
+        children = [self.child(s) for s in sessions]
+        parent = {"label": self.LABEL, "dependsOn": [c["label"] for c in children], "problemMatcher": []}
+        others = [t for t in data.get("tasks", []) if not str(t.get("label", "")).startswith(self.LABEL)]
+        data["tasks"] = [*others, *children, parent]
+        write_atomically(self.path, json.dumps(data, indent=2) + "\n")
+
+    def child(self, state: PeerState) -> dict[str, Any]:
+        """The hidden task that resumes one session in a terminal of its own."""
+        return {
+            "label": f"{self.LABEL}: {state.peer.name} ({state.session_id[:8]})",  # names can repeat, labels can't
+            "type": "shell",
+            "command": claude_path(),
+            "args": ["--resume", state.session_id],
+            "options": {"cwd": state.peer.directory},
+            "hide": True,
+            "presentation": {"panel": "dedicated", "reveal": "always"},
+            "problemMatcher": [],
+        }
+
+
+class Resumer:
+    """Brings back the sessions that were neither declared done nor are running, e.g. after a reboot."""
+
+    PROMPT = (
+        "You were stopped and have just been resumed (peer resume). Timers, background jobs and subagents you had "
+        "running are gone. This message approves nothing you were waiting for. Check where you left off: if you were "
+        "working or waiting, carry on; if you were blocked, stay blocked. Declare your state again with `peer state`."
+    )
+
+    def __init__(self, store: StateStore, sessions: Sessions) -> None:
+        self.store = store
+        self.sessions = sessions
+
+    def pending(self, kind: SessionKind) -> list[PeerState]:
+        """The sessions of one kind to resume, most recently updated first.
+
+        Raises:
+            RuntimeError: when the listing fails: resuming a running session would start a copy of it.
+        """
+        states = []
+        for file in self.store.all():
+            try:
+                state = file.read()
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                print(f"peer-state: skipped unreadable record {file.path}: {e!r}", file=sys.stderr)
+                continue
+            running = (self.sessions.by_id(state.session_id) or {}).get("pid")
+            if state.peer.kind is kind and state.status.type is not StatusType.DONE and not running:
+                states.append(state)
+        return sorted(states, key=lambda s: s.updated_at, reverse=True)
+
+    def start(self, state: PeerState) -> str | None:
+        """Resume a background session under its own ID; returns why it failed, or None."""
+        if not state.session_id:
+            return "never started, so there is nothing to resume"
+        if not Path(state.peer.directory).is_dir():
+            return f"its folder is gone: {state.peer.directory}"
+        # Without the caller's Claude session variables, as `peer` does, so it starts as its own session.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+        command = [claude_path(), "--bg", "--resume", state.session_id, self.PROMPT]
+        try:
+            out = subprocess.run(
+                command, check=False, capture_output=True, text=True, timeout=60, cwd=state.peer.directory, env=env
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return repr(e)
+        return None if out.returncode == 0 else (out.stderr or out.stdout).strip()
+
+    def describe(self, state: PeerState) -> str:
+        """One line for Alex to choose by."""
+        peers = [f.name for f in self.store.peers_of(state.session_id) if not self.is_done(f)]
+        extra = f" · unfinished peers: {', '.join(peers)}" if peers else ""
+        return (
+            f"{state.peer.name} [{state.session_id[:8]}] · {state.peer.directory} · {state.status.type}: "
+            f"{state.status.description} · updated {age(state.updated_at)} ago{extra}"
+        )
+
+    @staticmethod
+    def is_done(file: StateFile) -> bool:
+        """Whether a peer declared itself done; an unreadable record counts as unfinished."""
+        try:
+            return file.read().status.type is StatusType.DONE
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+
 class Cli:
     """The `peer-state` command line."""
 
@@ -752,6 +901,8 @@ class Cli:
         i.add_argument("--branch", default="")
         i.add_argument("--reviewer", default=Reviewer.ADVISOR)
         i.add_argument("--approval", type=ApprovalMode, choices=list(ApprovalMode), default=ApprovalMode.BOTH)
+        r = sub.add_parser("resume", help="resume the sessions that are neither done nor running (used by peer resume)")
+        r.add_argument("--tabs", nargs="+", metavar="SESSION", help="write the VS Code task for these instead")
         sub.add_parser("hook", help="run a Claude Code hook (input on stdin)").add_argument("event", type=HookEvent)
         return p
 
@@ -782,6 +933,9 @@ class Cli:
                 except (ValueError, FileExistsError) as e:
                     print(f"peer-state: {e}", file=sys.stderr)
                     return 1
+                self.note_orchestrator(args.orchestrator, args.name)
+            case "resume":
+                return self.resume(args.tabs)
             case "hook":
                 self.hook(args.event, sys.stdin.read())
         return 0
@@ -835,8 +989,10 @@ class Cli:
                 Identity.branch_in(row["cwd"]),
                 self.reviewer(reviewer, orch),
                 approval,
+                SessionKind.of(row),
             )
             file = self.store.init(peer, orch, row["sessionId"])
+            self.note_orchestrator(orch, peer.name)
         except (ValueError, FileExistsError, RuntimeError) as e:
             print(f"peer-state: {e}", file=sys.stderr)
             return 1
@@ -860,13 +1016,79 @@ class Cli:
 
     def set(self, type_: StatusType, description: str, task: str | None) -> int:
         """Declare the calling session's state."""
-        file = self.store.own(own_session_id())
-        if file is None or not file.orchestrator_id:
-            print("peer-state: no orchestrator for this session; state not recorded", file=sys.stderr)
+        file = self.recorded(own_session_id())
+        if file is None:
+            print("peer-state: this session has no record; state not recorded", file=sys.stderr)
             return 0
         state = file.read()
         state.declare(type_, description, task)
         file.write(state)
+        return 0
+
+    def recorded(self, session_id: str) -> StateFile | None:
+        """A session's record; a foreground session without one gets it now. None for any other session.
+
+        shortcut: the name is the one at that moment; follow a later /rename if the resume list confuses Alex.
+        """
+        if (file := self.store.own(session_id)) is not None:
+            return file
+        if not session_id:
+            return None
+        try:
+            row = self.sessions.by_id(session_id)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            print(f"peer-state: {e!r}", file=sys.stderr)
+            return None
+        if row is None or SessionKind.of(row) is not SessionKind.FOREGROUND:
+            return None  # e.g. an untracked copy of a running peer
+        peer = Identity(row.get("name") or session_id[:8], row["cwd"], kind=SessionKind.FOREGROUND)
+        return self.store.init(peer, session_id=session_id)
+
+    def note_orchestrator(self, session_id: str, peer_name: str) -> None:
+        """Record a foreground session that starts or adopts a peer, so it can be resumed; it is no longer done."""
+        file = self.recorded(session_id)
+        if file is not None and (state := file.read()).peer.kind is SessionKind.FOREGROUND:
+            state.declare(StatusType.WORKING, f"orchestrating {peer_name}", None)
+            file.write(state)
+
+    def resume(self, tabs: list[str] | None) -> int:
+        """Start the background sessions and list the foreground ones, or write the VS Code task for the chosen ones."""
+        resumer = Resumer(self.store, self.sessions)
+        try:
+            foreground = resumer.pending(SessionKind.FOREGROUND)
+            if tabs:
+                return self.write_tabs(tabs, foreground)
+            background = resumer.pending(SessionKind.BACKGROUND)
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+            print(f"peer-state: nothing resumed: {e}", file=sys.stderr)
+            return 1
+        failed = False
+        print(f"Background sessions to start: {len(background)}")
+        for state in background:
+            error = resumer.start(state)
+            failed = failed or error is not None
+            print(f"- {state.peer.name} [{state.session_id[:8]}]: {f'FAILED: {error}' if error else 'started'}")
+        print(f"Foreground sessions Alex can resume: {len(foreground)}")
+        for state in foreground:
+            print(f"- {resumer.describe(state)}")
+        return int(failed)
+
+    def write_tabs(self, keys: list[str], foreground: list[PeerState]) -> int:
+        """Write the VS Code task for the sessions named by `keys` (a name or an ID prefix each).
+
+        Raises:
+            ValueError: when a key matches no or several sessions, or the tasks file can't be rewritten safely.
+        """
+        chosen: dict[str, PeerState] = {}
+        for key in keys:
+            found = [s for s in foreground if key and (s.peer.name == key or s.session_id.startswith(key))]
+            if len(found) != 1:
+                raise ValueError(f"{key!r} matches {len(found)} foreground sessions that are neither done nor running")
+            chosen[found[0].session_id] = found[0]
+        VSCodeTasks(VSCODE_TASKS).write(list(chosen.values()))
+        print(f"Wrote the task {VSCodeTasks.LABEL!r} to {VSCODE_TASKS}:")
+        for state in chosen.values():
+            print(f"- {state.peer.name} [{state.session_id[:8]}]")
         return 0
 
 

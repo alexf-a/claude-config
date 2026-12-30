@@ -17,10 +17,18 @@ ORCH = "0rch0000-0000-0000-0000-000000000000"
 PEER = "peer0000-0000-0000-0000-000000000000"
 COPY = "c0py0000-0000-0000-0000-000000000000"
 NAME = "repo-peer"
+FORE = "f0re0000-0000-0000-0000-000000000000"
+FORE_NAME = "My Orchestrator"  # a foreground name is free text
 
 
 def identity(**kw):
     return ps.Identity(**{"name": NAME, "directory": "/w/repo.worktrees/peer", "branch": "peer", **kw})
+
+
+def listing(*foreground):
+    """The live sessions, all of them interactive."""
+    rows = [{"sessionId": i, "name": FORE_NAME, "pid": 9, "kind": "interactive", "cwd": "/w"} for i in foreground]
+    return ps.Sessions(rows)
 
 
 @pytest.fixture
@@ -86,14 +94,26 @@ def test_set_declares_and_rearms_escalation_only_on_change(store, peer):
     assert state.escalated and not state.redeclare_owed and state.task == "chunk 3"
 
 
-@pytest.mark.parametrize("session", ["lonely", "solo-peer"])
-def test_set_without_orchestrator_is_a_no_op(store, monkeypatch, capsys, session):
-    store.init(identity(name="solo"))
-    start(store, session="solo-peer", title="solo")
-    monkeypatch.setenv(ps.OWN_ID_VAR, session)
+def test_set_works_for_a_solo_peer(store, monkeypatch):
+    store.init(identity())
+    start(store)
+    monkeypatch.setenv(ps.OWN_ID_VAR, PEER)
     assert ps.Cli(store).run(["set", "done", "x"]) == 0
-    assert "not recorded" in capsys.readouterr().err
-    assert store.named("solo").read().status.type is ps.StatusType.WORKING
+    assert store.own(PEER).read().status.type is ps.StatusType.DONE
+
+
+def test_set_records_a_foreground_session_but_no_untracked_background_one(store, monkeypatch, capsys):
+    monkeypatch.setenv(ps.OWN_ID_VAR, FORE)
+    assert ps.Cli(store, listing(FORE)).run(["set", "done", "shipped"]) == 0
+    file = store.own(FORE)
+    state = file.read()
+    assert (file.orchestrator_id, file.name, state.status.type) == ("", FORE, ps.StatusType.DONE)
+    assert (state.peer.name, state.peer.directory, state.peer.kind) == (FORE_NAME, "/w", ps.SessionKind.FOREGROUND)
+    monkeypatch.setenv(ps.OWN_ID_VAR, COPY)
+    for live in (listing(FORE), ps.Sessions([{"sessionId": COPY, "name": NAME, "kind": "background", "cwd": "/w"}])):
+        assert ps.Cli(store, live).run(["set", "done", "x"]) == 0
+        assert "not recorded" in capsys.readouterr().err
+    assert store.own(COPY) is None
 
 
 @pytest.mark.parametrize("key", [NAME, PEER[:8], PEER])
@@ -202,7 +222,7 @@ def test_no_worktree_and_solo_identity(store):
     store.init(identity(branch="", directory="/w/repo"))
     context = start(store).context
     assert "no worktree: you work in /w/repo" in context and "Change no tracked files" in context
-    assert "no orchestrator: report in your own session" in context and "peer state" not in context
+    assert "no orchestrator: report in your own session" in context and "peer state done" in context
 
 
 def test_solo_peer_skips_the_orchestrator_rules(store):
@@ -512,6 +532,143 @@ def test_adopt_by_id_picks_one_of_two_copies_and_refuses_a_taken_name(store):
     assert adopt(store, COPY[:8], copy=True) == 0
     assert store.own(COPY) is not None
     assert adopt(store, PEER[:8], copy=True) == 1
+
+
+# --- foreground sessions and resume ------------------------------------------
+
+
+@pytest.fixture
+def foreground(store):
+    """An orchestrator in a terminal, recorded because it started a peer."""
+    cli = ps.Cli(store, listing(FORE))
+    assert cli.run(["init", NAME, "--dir", "/w", "--orchestrator", FORE]) == 0
+    return store.own(FORE)
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    """Records the `claude` calls of a resume; `claude.code` is their exit code."""
+
+    class Fake:
+        code = 0
+
+        def __call__(self, command, **kw):
+            self.calls.append((command, kw))
+            return subprocess.CompletedProcess(command, self.code, "", "boom")
+
+    fake = Fake()
+    fake.calls = []
+    monkeypatch.setattr(ps.subprocess, "run", fake)
+    return fake
+
+
+def test_starting_a_peer_records_its_foreground_orchestrator(store, foreground):
+    assert foreground.read().status == ps.Status(ps.StatusType.WORKING, f"orchestrating {NAME}")
+    assert [f.name for f in store.peers_of(FORE)] == [NAME]
+    context = start(store, session=FORE, source="resume", title=FORE_NAME).context
+    assert f'foreground session "{FORE_NAME}"' in context and "Change no tracked files" not in context
+    assert stop(store, session_id=FORE) is None
+
+
+def test_a_done_orchestrator_is_working_again_once_it_starts_a_peer(store, foreground):
+    state = foreground.read()
+    state.declare(ps.StatusType.DONE, "x", None)
+    foreground.write(state)
+    ps.Cli(store, listing(FORE)).run(["init", "other", "--dir", "/w", "--orchestrator", FORE])
+    assert foreground.read().status.type is ps.StatusType.WORKING
+
+
+def test_adopt_records_the_kind_and_refuses_a_session_with_a_record(store):
+    cli = ps.Cli(store, listing(FORE))
+    assert cli.run(["adopt", FORE_NAME]) == 0  # spaces are fine: the record is keyed by the session ID
+    assert store.own(FORE).read().peer.kind is ps.SessionKind.FOREGROUND
+    assert cli.run(["adopt", FORE_NAME]) == 1
+    assert len(store.all()) == 1
+
+
+def test_a_record_without_a_kind_is_a_background_peer(peer):
+    data = json.loads(peer.path.read_text())
+    del data["peer"]["kind"]
+    peer.path.write_text(json.dumps(data))
+    assert peer.read().peer.kind is ps.SessionKind.BACKGROUND
+
+
+def background(store, name, session, directory, type_="working"):
+    file = store.init(identity(name=name, directory=str(directory)), FORE, session)
+    state = file.read()
+    state.declare(ps.StatusType(type_), "x", None)
+    file.write(state)
+
+
+def test_resume_starts_only_stopped_unfinished_background_peers(
+    store, foreground, claude, tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setenv(ps.OWN_ID_VAR, "caller")
+    background(store, "stopped", "s1", tmp_path, "blocked")
+    background(store, "finished", "s2", tmp_path, "done")
+    background(store, "running", "s3", tmp_path)
+    background(store, "homeless", "s4", tmp_path / "gone")
+    live = ps.Sessions([{"sessionId": "s1"}, {"sessionId": "s3", "pid": 5}])  # listed without a process: not running
+    assert ps.Cli(store, live).run(["resume"]) == 1  # one failed
+    [(command, kw)] = claude.calls
+    assert command[1:4] == ["--bg", "--resume", "s1"] and kw["cwd"] == str(tmp_path)
+    assert ps.OWN_ID_VAR not in kw["env"] and "PATH" in kw["env"]
+    out = capsys.readouterr().out
+    assert "stopped [s1]: started" in out and "homeless [s4]: FAILED: its folder is gone" in out
+    assert f"{NAME} []: FAILED: never started" in out  # the fixture's peer has no session yet
+    assert "finished [" not in out and "running [" not in out
+    assert f"- {FORE_NAME} [{FORE[:8]}]" in out and "unfinished peers: homeless" in out
+
+
+def test_resume_reports_a_failed_start(store, claude, tmp_path, capsys):
+    background(store, "stopped", "s1", tmp_path)
+    claude.code = 1
+    assert ps.Cli(store, ps.Sessions([])).run(["resume"]) == 1
+    assert "FAILED: boom" in capsys.readouterr().out
+
+
+def test_resume_starts_nothing_when_the_listing_fails(store, claude, tmp_path, capsys):
+    background(store, "stopped", "s1", tmp_path)
+    claude.code = 1  # the listing goes through the same call
+    assert ps.Cli(store, ps.Sessions()).run(["resume"]) == 1
+    assert "nothing resumed" in capsys.readouterr().err
+    assert [c[1:] for c, _ in claude.calls] == [["agents", "--json"]]
+
+
+def test_running_and_done_foreground_sessions_are_not_offered(store, foreground, claude, capsys):
+    ps.Cli(store, listing(FORE)).run(["resume"])
+    assert "can resume: 0" in capsys.readouterr().out
+    state = foreground.read()
+    state.declare(ps.StatusType.DONE, "x", None)
+    foreground.write(state)
+    ps.Cli(store, ps.Sessions([])).run(["resume"])
+    assert "can resume: 0" in capsys.readouterr().out
+
+
+def test_tabs_write_one_task_and_keep_the_others(store, foreground, tmp_path, monkeypatch):
+    path = tmp_path / "User" / "tasks.json"
+    monkeypatch.setattr(ps, "VSCODE_TASKS", path)
+    cli = ps.Cli(store, ps.Sessions([]))
+    assert cli.run(["resume", "--tabs", FORE[:8]]) == 0
+    data = json.loads(path.read_text())
+    data["tasks"].insert(0, {"label": "mine", "type": "shell", "command": "true"})
+    data["inputs"] = []
+    path.write_text(json.dumps(data))
+    assert cli.run(["resume", "--tabs", FORE_NAME, FORE]) == 0  # the same session twice: one tab
+    data = json.loads(path.read_text())
+    mine, child, parent = data["tasks"]
+    assert mine["label"] == "mine" and data["inputs"] == []
+    assert parent["label"] == "Resume Peers" and parent["dependsOn"] == [child["label"]]
+    assert child["args"] == ["--resume", FORE] and child["options"] == {"cwd": "/w"} and child["hide"]
+
+
+@pytest.mark.parametrize(("key", "text"), [("nobody", "{}"), (FORE, "{} // a comment")])
+def test_tabs_refuse_an_unknown_session_or_a_file_with_comments(store, foreground, tmp_path, monkeypatch, key, text):
+    path = tmp_path / "tasks.json"
+    path.write_text(text)
+    monkeypatch.setattr(ps, "VSCODE_TASKS", path)
+    assert ps.Cli(store, ps.Sessions([])).run(["resume", "--tabs", key]) == 1
+    assert path.read_text() == text
 
 
 # --- models table ------------------------------------------------------------
