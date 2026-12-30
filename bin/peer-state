@@ -17,6 +17,7 @@ Usage:
     peer-state approval <alex|agent|both>      (when Alex changes the peer's approval mode)
     peer-state reviewer <advisor|orchestrator|session name>   (when Alex changes its reviewing agent)
     peer-state clear <peer name, or its session ID or a prefix of it>
+    peer-state close   (used by peer close)
     peer-state adopt <session name or ID> [--orchestrator S] [--reviewer R] [--approval M]   (used by peer adopt)
     peer-state resume [--tabs <session name or ID>...]   (used by peer resume)
     peer-state init <name> --dir D [--orchestrator ID] [--branch B] [--reviewer R] [--approval M]
@@ -44,6 +45,7 @@ ROOT = Path.home() / ".claude" / "peer-state"
 OWN_ID_VAR = "CLAUDE_PEER_SESSION_ID"
 # Claude Code's own: covers a session started before the hook that exports OWN_ID_VAR; may be stale after /clear.
 CODE_ID_VAR = "CLAUDE_CODE_SESSION_ID"
+CLOSE_DELAY = 10  # seconds for the calling turn to end: an immediate stop loses its last message
 STALE_MINUTES = 120  # a working or waiting peer with no state update for this long is shown as stale
 SESSION_ID = re.compile(r"[\w-]+")  # no path separators or dots: IDs become glob patterns and file names
 PEER_NAME = re.compile(r"\w[\w.-]*")  # `peer` builds it from a folder and a branch; no separators or glob characters
@@ -898,6 +900,7 @@ class Cli:
         a.add_argument("mode", type=ApprovalMode, choices=list(ApprovalMode))
         sub.add_parser("reviewer", help="change this peer's reviewing agent (on Alex's word)").add_argument("who")
         sub.add_parser("clear", help="delete a peer's record").add_argument("key", help="name, or session ID prefix")
+        sub.add_parser("close", help="end this session, once it is done (used by peer close)")
         d = sub.add_parser("adopt", help="create the record of a running peer that has none (used by peer adopt)")
         d.add_argument("session")
         d.add_argument("--orchestrator", default="", help="session name or ID; none makes a solo peer")
@@ -933,6 +936,8 @@ class Cli:
                 except LookupError as e:
                     print(f"peer-state: {e}", file=sys.stderr)
                     return 1
+            case "close":
+                return self.close()
             case "adopt":
                 return self.adopt(args.session, args.orchestrator, args.reviewer, args.approval)
             case "init":
@@ -1032,6 +1037,34 @@ class Cli:
         state = file.read()
         state.declare(type_, description, task)
         file.write(state)
+        return 0
+
+    def close(self) -> int:
+        """End the calling session, once it is declared done; it stays resumable."""
+        file = self.store.own(own_session_id())
+        state = file.read() if file else None
+        if state is None or state.status.type is not StatusType.DONE:
+            print("peer-state: this session is not recorded as done; not closed", file=sys.stderr)
+            return 1
+        if file.orchestrator_id and not state.escalated:  # ending the process skips the Stop hook that enforces this
+            print("peer-state: message your orchestrator that you are done first; not closed", file=sys.stderr)
+            return 1
+        row = self.sessions.by_id(own_session_id())
+        if row is None:
+            print("peer-state: this session is not in claude agents; not closed", file=sys.stderr)
+            return 1
+        if SessionKind.of(row) is SessionKind.BACKGROUND:
+            command = [claude_path(), "stop", row["id"]]
+        else:  # Claude Code exits as on /exit: terminal restored, resume hint printed
+            command = ["kill", "-TERM", str(row["pid"])]
+        subprocess.Popen(
+            ["/bin/sh", "-c", f'sleep {CLOSE_DELAY}; exec "$@"', "sh", *command],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,  # outlives the session it ends
+        )
+        print(f"closing this session in {CLOSE_DELAY} seconds")
         return 0
 
     def recorded(self, session_id: str) -> StateFile | None:

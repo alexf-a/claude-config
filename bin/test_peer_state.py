@@ -747,3 +747,36 @@ def test_peer_takes_model_and_effort_from_the_table(tmp_path, worktree, flags, r
         assert values == [default] + ([given[flag]] if flag in given else [])
     assert "--plan" not in args
     assert ("--disallowedTools" in args) == worktree
+
+
+@pytest.fixture
+def ended(monkeypatch):
+    """The delayed commands `close` started."""
+    calls = []
+    monkeypatch.setattr(ps.subprocess, "Popen", lambda cmd, **_: calls.append(cmd[4:]))
+    monkeypatch.setattr(ps, "claude_path", lambda: "claude")
+    return calls
+
+
+def test_close_ends_a_foreground_session_only_once_done(store, monkeypatch, ended):
+    monkeypatch.setenv(ps.OWN_ID_VAR, FORE)
+    cli = ps.Cli(store, listing(FORE))
+    assert cli.run(["close"]) == 1  # no record
+    cli.run(["set", "working", "x"])
+    assert cli.run(["close"]) == 1
+    assert ended == []
+    cli.run(["set", "done", "x"])
+    assert cli.run(["close"]) == 0
+    assert ended == [["kill", "-TERM", "9"]]
+
+
+def test_close_stops_an_orchestrated_peer_only_once_it_told_its_orchestrator(store, peer, ended):
+    cli = ps.Cli(store, ps.Sessions([{"sessionId": PEER, "id": "peer0000", "pid": 9, "kind": "background"}]))
+    cli.run(["set", "done", "x"])
+    assert cli.run(["close"]) == 1
+    assert ended == []
+    state = peer.read()
+    state.escalated = True
+    peer.write(state)
+    assert cli.run(["close"]) == 0
+    assert ended == [["claude", "stop", "peer0000"]]

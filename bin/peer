@@ -12,6 +12,7 @@ usage: peer <branch> "<briefing>" [flags...]
        peer state reviewer <advisor|orchestrator|session name>
        peer state clear <peer name, or its session ID or a prefix of it>
        peer adopt <session name or ID> [--orchestrator <session>] [--reviewer <who>] [--approval <mode>]
+       peer close
        peer resume [--tabs <session name or ID>...]
        peer --help
 
@@ -104,6 +105,11 @@ Resuming everything, e.g. after a reboot (the /resume-peers skill runs this):
 - Any session with a record leaves the list with peer state done. One without an
   orchestrator is back on it at its next prompt.
 
+Closing a session (the /done skill runs this):
+- peer close ends the session that runs it, foreground or background, a few seconds
+  later, and keeps its conversation. It refuses until the session has declared done and, with an
+  orchestrator, has messaged it.
+
 Resuming one peer:
 - claude --bg --resume <full session id> (as claude agents --json --all prints
   it). A short ID opens a session picker that a background session can't answer,
@@ -146,7 +152,7 @@ if [ "${1-}" = state ]; then
   case "${1-}" in clear | approval | reviewer) exec "$here/peer-state" "$@" ;; esac
   exec "$here/peer-state" set "$@"
 fi
-if [ "${1-}" = resume ]; then
+if [ "${1-}" = resume ] || [ "${1-}" = close ]; then
   exec "$here/peer-state" "$@"
 fi
 worktree=1
