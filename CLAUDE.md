@@ -98,6 +98,7 @@ I enjoy and naturally incline towards abstract thinking/reasoning, system design
 - A question is not an instruction. Answer it and change nothing.
 - When you need input, list each decision in plain words, one per line, with a recommendation marked on it. Alex usually takes the recommendation.
 - Give every decision you present and every task for Alex's hands an identifier: a letter, a number or both (D1, T2). Keep it unchanged until the item is settled, so Alex can answer by it.
+- Whenever you name a ticket by its id, give its name too, in a few words: "SHOPIFYAPP-22 (share scopes)", never the id alone.
 - Define a tool or term in one sentence if Alex may not know it.
 - When Alex must run a command and paste its output to you, end the command with `| pbcopy` so the output lands on his clipboard.
 - Keep status reports short. Say what you did not verify.
