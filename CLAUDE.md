@@ -164,5 +164,6 @@ A compaction summary serves the session's main goal only: the job in its briefin
 
 - Follow strict object-oriented design. Check that ported code follows it too.
 - Use an enum for a fixed set of values, never string literals.
+- Type data strongly and explicitly. Data that crosses a module boundary is a Pydantic `BaseModel`. Data that stays inside a module is a `TypedDict` or a dataclass. Use a plain `dict` only when the key or value types are unknown, which should be rare.
 - Use the latest stable Python and dependency versions.
 - Draw diagrams in Mermaid when VS Code renders it.
